@@ -744,6 +744,104 @@ class Database:
             )
             return int(cur.rowcount or len(stale_ids))
 
+    def deduplicate_ready_queue(self) -> int:
+        """Mark duplicate READY rows (same canonical_url or already published URL) as DUPLICATE."""
+        with self.connect() as conn:
+            if self.is_postgres:
+                published_urls = {
+                    row["canonical_url"]
+                    for row in conn.execute(
+                        """
+                        SELECT DISTINCT di.canonical_url
+                        FROM discovered_items di
+                        INNER JOIN published_posts pp ON pp.discovered_item_id = di.id
+                        WHERE di.canonical_url IS NOT NULL
+                        """
+                    ).fetchall()
+                }
+                ready_rows = conn.execute(
+                    """
+                    SELECT di.id, di.canonical_url
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    WHERE di.status = %s AND pp.id IS NULL
+                    ORDER BY COALESCE(di.published_at, di.created_at) DESC, di.id DESC
+                    """,
+                    (ItemStatus.READY.value,),
+                ).fetchall()
+            else:
+                published_urls = {
+                    row["canonical_url"]
+                    for row in conn.execute(
+                        """
+                        SELECT DISTINCT di.canonical_url
+                        FROM discovered_items di
+                        INNER JOIN published_posts pp ON pp.discovered_item_id = di.id
+                        WHERE di.canonical_url IS NOT NULL
+                        """
+                    ).fetchall()
+                }
+                ready_rows = conn.execute(
+                    """
+                    SELECT di.id, di.canonical_url
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    WHERE di.status = ? AND pp.id IS NULL
+                    ORDER BY COALESCE(di.published_at, di.created_at) DESC, di.id DESC
+                    """,
+                    (ItemStatus.READY.value,),
+                ).fetchall()
+
+            seen_urls: set[str] = set(published_urls)
+            dup_ids: list[int] = []
+            for row in ready_rows:
+                canon = row["canonical_url"]
+                if canon in seen_urls:
+                    dup_ids.append(int(row["id"]))
+                elif canon:
+                    seen_urls.add(canon)
+
+            if not dup_ids:
+                return 0
+            if self.is_postgres:
+                cur = conn.execute(
+                    "UPDATE discovered_items SET status = %s WHERE id = ANY(%s)",
+                    (ItemStatus.DUPLICATE.value, dup_ids),
+                )
+                return int(cur.rowcount or len(dup_ids))
+            placeholders = ", ".join(["?"] * len(dup_ids))
+            cur = conn.execute(
+                f"UPDATE discovered_items SET status = ? WHERE id IN ({placeholders})",
+                [ItemStatus.DUPLICATE.value, *dup_ids],
+            )
+            return int(cur.rowcount or len(dup_ids))
+
+    def recent_published_items(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if self.is_postgres:
+                rows = conn.execute(
+                    """
+                    SELECT di.canonical_url, di.title, di.similarity_key, di.raw_body, di.raw_snippet
+                    FROM published_posts pp
+                    INNER JOIN discovered_items di ON di.id = pp.discovered_item_id
+                    ORDER BY pp.id DESC
+                    LIMIT %s
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT di.canonical_url, di.title, di.similarity_key, di.raw_body, di.raw_snippet
+                    FROM published_posts pp
+                    INNER JOIN discovered_items di ON di.id = pp.discovered_item_id
+                    ORDER BY pp.id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
     def ready_items_for_publish(self, limit: int = 50) -> list[tuple[int, NormalizedItem]]:
         with self.connect() as conn:
             if self.is_postgres:

@@ -103,3 +103,58 @@ def test_failed_items_requeued_after_restart(tmp_path: Path) -> None:
     assert item_id is not None
     assert changed == 1
     assert db.item_status_by_fingerprint("retry-item") == ItemStatus.READY.value
+
+
+def test_deduplicate_ready_queue_removes_same_url_and_already_published(tmp_path: Path) -> None:
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    first = make_item("TSN новина про подію", "https://tsn.ua/news/123.html", "fp-source-a")
+    second = make_item("TSN новина про подію", "https://tsn.ua/news/123.html", "fp-source-b")
+    db.insert_discovered_item(first, status=ItemStatus.READY)
+    db.insert_discovered_item(second, status=ItemStatus.READY)
+
+    removed = db.deduplicate_ready_queue()
+
+    assert removed == 1
+    assert len(db.ready_items_for_publish(limit=10)) == 1
+
+
+def test_publish_queue_blocks_duplicate_url_image_and_story_in_same_wave(tmp_path: Path) -> None:
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from app.config import Settings
+    from app.services.source_runner import RunStats, SourceRunner
+
+    db = Database(tmp_path / "wave.db")
+    db.migrate()
+    now = datetime.now(UTC)
+    item1 = make_item("Україна отримала нову партію ППО від союзників", "https://site-a.ua/news/1", "fp-1")
+    item1.published_at = now
+    item1.raw_body = "image_url=https://cdn.example.com/same-photo.jpg"
+    item2 = make_item("Зовсім інший заголовок але та сама картинка", "https://site-b.ua/news/2", "fp-2")
+    item2.published_at = now - timedelta(seconds=10)
+    item2.raw_body = "image_url=https://cdn.example.com/same-photo.jpg"
+    item3 = make_item("Україна отримала нову партію ППО від партнерів", "https://site-c.ua/news/3", "fp-3")
+    item3.published_at = now - timedelta(seconds=20)
+    item3.raw_body = "image_url=https://cdn.example.com/other.jpg"
+
+    db.insert_discovered_item(item1, status=ItemStatus.READY)
+    db.insert_discovered_item(item2, status=ItemStatus.READY)
+    db.insert_discovered_item(item3, status=ItemStatus.READY)
+
+    settings = Settings(
+        app_profile="news",
+        content_scope="ukraine_news",
+        dry_run=True,
+        auto_publish=True,
+        delayed_publish_seconds=0,
+        max_publish_per_run=5,
+        max_item_age_hours=2,
+        require_published_at_for_freshness=True,
+        db_path=tmp_path / "wave.db",
+    )
+    runner = SourceRunner(settings, db)
+    stats = RunStats()
+    asyncio.run(runner._publish_ready_queue(stats, max_items=5))
+
+    assert stats.published_count == 1

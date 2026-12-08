@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import structlog
+from rapidfuzz import fuzz
 
 from app.config import Settings
 from app.db import Database
@@ -147,6 +148,9 @@ class SourceRunner:
             )
             if expired_stale:
                 stats.note(f"expired_stale:{expired_stale}")
+            deduped_ready = self.db.deduplicate_ready_queue()
+            if deduped_ready:
+                stats.note(f"deduped_ready:{deduped_ready}")
             requeued_failed = self.db.requeue_failed_items()
             if requeued_failed:
                 stats.note(f"requeued_failed:{requeued_failed}")
@@ -244,8 +248,9 @@ class SourceRunner:
                         stats.note(f"too_old:{raw.source_name}:{raw.url}")
                         continue
                     duplicate = self.dedup.check_duplicate(normalized)
-                    if duplicate.is_duplicate:
+                    if duplicate.is_duplicate or (duplicate.reason and duplicate.reason.startswith("retry:")):
                         source_stats.duplicate += 1
+                        stats.note(f"duplicate:{duplicate.reason}:{raw.source_name}:{raw.url}")
                         continue
                     item_id = self.db.insert_discovered_item(normalized, status=ItemStatus.READY)
                     if item_id is None:
@@ -477,11 +482,29 @@ class SourceRunner:
         source_stats.queued += 1
         stats.note(f"queued_for_publish:{raw.source_name}:{raw.url}")
 
+    def _extract_item_image_url(self, raw_body: str | None, raw_snippet: str | None) -> str:
+        raw_value = f"{raw_body or ''}\n{raw_snippet or ''}"
+        marker = "image_url="
+        if marker in raw_value:
+            return raw_value.split(marker, 1)[1].split("\n", 1)[0].strip()
+        return ""
+
     async def _publish_ready_queue(self, stats: RunStats, max_items: int | None = None) -> None:
         # Preview mode does not change item statuses, so we avoid an infinite loop.
         single_pass = self.settings.preview_mode or not (
             self.settings.auto_publish or self.settings.telegram_admin_chat_id
         )
+        self.db.deduplicate_ready_queue()
+        recent_pub = self.db.recent_published_items(limit=200)
+        published_urls: set[str] = {row["canonical_url"] for row in recent_pub if row.get("canonical_url")}
+        published_sim_keys: list[str] = [row["similarity_key"] for row in recent_pub if row.get("similarity_key")]
+        published_images: set[str] = {
+            img
+            for row in recent_pub[:50]
+            if (img := self._extract_item_image_url(row.get("raw_body"), row.get("raw_snippet")))
+        }
+        fuzzy_limit = min(self.settings.fuzzy_dup_threshold, 84)
+
         attempted = 0
         while True:
             if max_items is not None and attempted >= max_items:
@@ -493,12 +516,35 @@ class SourceRunner:
             if not candidates:
                 break
             fresh_candidates: list[tuple[int, object]] = []
+            wave_urls: set[str] = set()
+            wave_sim_keys: list[str] = []
+            wave_images: set[str] = set()
             for item_id, item in candidates:
                 if self._is_too_old_for_publishing(item):
                     self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
                     stats.note(f"expired_before_publish:{item.source_name}:{item.url}")
                     continue
+                img_url = self._extract_item_image_url(item.raw_body, item.raw_snippet)
+                is_dup = (
+                    (item.canonical_url and (item.canonical_url in published_urls or item.canonical_url in wave_urls))
+                    or (img_url and (img_url in published_images or img_url in wave_images))
+                    or any(
+                        fuzz.token_set_ratio(item.similarity_key, prev_key) >= fuzzy_limit
+                        for prev_key in (*published_sim_keys, *wave_sim_keys)
+                        if item.similarity_key and prev_key
+                    )
+                )
+                if is_dup:
+                    self.db.mark_item_status(item_id, ItemStatus.DUPLICATE)
+                    stats.note(f"dedup_before_publish:{item.source_name}:{item.url}")
+                    continue
                 fresh_candidates.append((item_id, item))
+                if item.canonical_url:
+                    wave_urls.add(item.canonical_url)
+                if item.similarity_key:
+                    wave_sim_keys.append(item.similarity_key)
+                if img_url:
+                    wave_images.add(img_url)
                 if len(fresh_candidates) >= wave_size:
                     break
             if not fresh_candidates:
@@ -508,6 +554,13 @@ class SourceRunner:
             for item_id, item in fresh_candidates:
                 stats.note(f"publishing_queued:{item.source_name}:{item.url}")
                 await self._rewrite_and_publish(item_id, item, stats)
+                if item.canonical_url:
+                    published_urls.add(item.canonical_url)
+                if item.similarity_key:
+                    published_sim_keys.append(item.similarity_key)
+                img_url = self._extract_item_image_url(item.raw_body, item.raw_snippet)
+                if img_url:
+                    published_images.add(img_url)
                 attempted += 1
             if single_pass:
                 break
