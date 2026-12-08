@@ -14,10 +14,13 @@ from app.config import Settings
 from app.db import Database
 from app.models import ItemStatus, RawItem
 from app.services.dedup import DedupService
+from app.services.digest import DigestService
 from app.services.extractor import Extractor
+from app.services.monetization import MonetizationService
 from app.services.publisher import Publisher
 from app.services.relevance import RelevanceEngine
 from app.services.rewrite import RewriteService
+from app.utils.dates import KYIV_TZ
 from app.sources.base import SourceConfig
 from app.sources.optional_generic import build_generic_source
 from app.sources.social_stubs import InstagramSource
@@ -129,8 +132,10 @@ class SourceRunner:
             api_key=settings.openai_api_key,
             model=settings.openai_model,
             content_scope=settings.content_scope,
+            base_url=settings.openai_base_url,
         )
         self.publisher = Publisher(settings, db)
+        self.monetization = self.publisher.monetization
         self._last_published_at: datetime | None = None
         self._source_catalog: dict[str, dict] = {}
 
@@ -239,6 +244,14 @@ class SourceRunner:
             if enrichment_tasks:
                 await self._enrich_batch(enrichment_tasks)
 
+            # Breaking Fast-Track: detect stories corroborated by 2+ independent sources in the same scan.
+            all_pending_keys: list[tuple[str, str]] = [
+                (raw.source_name, normalized.similarity_key)
+                for _src, pending in candidates_by_source
+                for raw, _sid, _res, normalized in pending
+                if normalized.similarity_key
+            ]
+
             for source, pending_for_source in candidates_by_source:
                 source_stats = stats.source(source.config.name)
                 for raw, source_id, result, _ in pending_for_source:
@@ -247,6 +260,17 @@ class SourceRunner:
                         source_stats.too_old += 1
                         stats.note(f"too_old:{raw.source_name}:{raw.url}")
                         continue
+                    corroborating_sources = {
+                        other_src
+                        for other_src, other_key in all_pending_keys
+                        if other_src != raw.source_name
+                        and normalized.similarity_key
+                        and fuzz.token_set_ratio(normalized.similarity_key, other_key) >= 75
+                    }
+                    if corroborating_sources or self._is_breaking_item(normalized):
+                        normalized.relevance_score = 100
+                        if corroborating_sources:
+                            stats.note(f"breaking_corroborated:{raw.source_name}:{len(corroborating_sources) + 1}")
                     duplicate = self.dedup.check_duplicate(normalized)
                     if duplicate.is_duplicate or (duplicate.reason and duplicate.reason.startswith("retry:")):
                         source_stats.duplicate += 1
@@ -489,11 +513,48 @@ class SourceRunner:
             return raw_value.split(marker, 1)[1].split("\n", 1)[0].strip()
         return ""
 
+    def _is_breaking_item(self, item) -> bool:
+        if item.category == "emergency":
+            return True
+        if item.source_name == "Air Force UA Telegram":
+            return True
+        lowered = (item.title or "").casefold()
+        return any(
+            token in lowered
+            for token in ("терміново", "повітряна тривога", "ракетна небезпека", "пуски ракет", "зліт міг-31", "вибухи в")
+        )
+
+    def _is_quiet_hours(self, now: datetime | None = None) -> bool:
+        if not self.settings.quiet_hours_enabled:
+            return False
+        hour = (now or datetime.now(UTC)).astimezone(KYIV_TZ).hour
+        start = self.settings.quiet_hours_start
+        end = self.settings.quiet_hours_end
+        if start == end:
+            return False
+        if start > end:
+            return hour >= start or hour < end
+        return start <= hour < end
+
     async def _publish_ready_queue(self, stats: RunStats, max_items: int | None = None) -> None:
         # Preview mode does not change item statuses, so we avoid an infinite loop.
         single_pass = self.settings.preview_mode or not (
             self.settings.auto_publish or self.settings.telegram_admin_chat_id
         )
+        # Process scheduled paid ads and 1/24 or 2/48 auto-deletions before organic posts.
+        ad_state = await self.monetization.process_ad_lifecycle()
+        if ad_state.get("published_ads"):
+            stats.note(f"ad_published:{ad_state['published_ads']}")
+        if ad_state.get("deleted_ads"):
+            stats.note(f"ad_deleted:{ad_state['deleted_ads']}")
+        top_hold_active = bool(ad_state.get("top_hold_active"))
+        if top_hold_active:
+            stats.note("ad_top_hold_active")
+
+        quiet_now = self._is_quiet_hours()
+        if quiet_now:
+            stats.note("quiet_hours_active")
+
         self.db.deduplicate_ready_queue()
         recent_pub = self.db.recent_published_items(limit=200)
         published_urls: set[str] = {row["canonical_url"] for row in recent_pub if row.get("canonical_url")}
@@ -515,6 +576,17 @@ class SourceRunner:
             candidates = self.db.ready_items_for_publish(limit=max(wave_size * 20, 100))
             if not candidates:
                 break
+            # Put breaking/corroborated (score >= 100 or emergency) at the very front while keeping newest-first within tiers.
+            candidates.sort(
+                key=lambda pair: (
+                    1 if (self._is_breaking_item(pair[1]) or pair[1].relevance_score >= 100) else 0,
+                    (pair[1].published_at or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
+                    if pair[1].published_at
+                    else datetime.min.replace(tzinfo=UTC),
+                    pair[0],
+                ),
+                reverse=True,
+            )
             fresh_candidates: list[tuple[int, object]] = []
             wave_urls: set[str] = set()
             wave_sim_keys: list[str] = []
@@ -523,6 +595,10 @@ class SourceRunner:
                 if self._is_too_old_for_publishing(item):
                     self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
                     stats.note(f"expired_before_publish:{item.source_name}:{item.url}")
+                    continue
+                is_breaking = self._is_breaking_item(item)
+                # Respect paid advertiser top-hold window and Kyiv quiet hours (except emergency alerts).
+                if (top_hold_active or quiet_now) and not is_breaking:
                     continue
                 img_url = self._extract_item_image_url(item.raw_body, item.raw_snippet)
                 is_dup = (
@@ -548,9 +624,7 @@ class SourceRunner:
                 if len(fresh_candidates) >= wave_size:
                     break
             if not fresh_candidates:
-                if single_pass:
-                    break
-                continue
+                break
             for item_id, item in fresh_candidates:
                 stats.note(f"publishing_queued:{item.source_name}:{item.url}")
                 await self._rewrite_and_publish(item_id, item, stats)
@@ -748,6 +822,8 @@ class SourceRunner:
 
 async def run_forever(settings: Settings, db: Database) -> None:
     runner = SourceRunner(settings, db)
+    digest_service = DigestService(settings, db, client=runner.publisher.client)
+
     async def scan_loop() -> None:
         while True:
             stats = await runner.run_once(publish_queue=False)
@@ -763,8 +839,13 @@ async def run_forever(settings: Settings, db: Database) -> None:
 
     async def publish_loop() -> None:
         while True:
+            now_kyiv = datetime.now(UTC).astimezone(KYIV_TZ)
+            if now_kyiv.hour == 8 and now_kyiv.minute >= 30:
+                await digest_service.publish_digest("morning")
+            elif now_kyiv.hour == 21 and now_kyiv.minute >= 30:
+                await digest_service.publish_digest("evening")
             published = await runner.publish_ready_once()
             if published == 0:
-                await asyncio.sleep(5)
+                await asyncio.sleep(15)
 
     await asyncio.gather(scan_loop(), publish_loop())

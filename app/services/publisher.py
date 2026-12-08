@@ -4,6 +4,12 @@ from app.config import Settings
 from app.db import Database
 from app.models import ItemStatus, NormalizedItem, RewriteResult, TelegramPublishResult
 from app.services.formatter import TelegramFormatter
+from app.services.monetization import (
+    MonetizationService,
+    apply_affiliate_url,
+    is_ticket_url,
+    parse_affiliate_rules,
+)
 from app.telegram.bot_client import TelegramBotClient
 
 
@@ -13,19 +19,31 @@ class Publisher:
         self.db = db
         self.formatter = TelegramFormatter(settings.content_scope)
         self.client = TelegramBotClient(settings.telegram_bot_token, dry_run=settings.dry_run)
+        self.monetization = MonetizationService(settings, db, client=self.client)
+        self._affiliate_rules = parse_affiliate_rules(settings.affiliate_params_json)
 
     async def publish(self, item_id: int, item: NormalizedItem, rewrite: RewriteResult) -> TelegramPublishResult:
         if self.db.item_already_published(item_id):
             return TelegramPublishResult(sent=False, dry_run=self.settings.dry_run, text="", chat_id=None)
 
+        outbound_url, is_affiliate = apply_affiliate_url(item.url, self._affiliate_rules)
+        is_ticket = item.category == "concerts" or is_ticket_url(item.url) or "source_kind=ticket" in (item.raw_body or "")
         text = self.formatter.format_post(item, rewrite)
+        if outbound_url != item.url and item.url in text:
+            text = text.replace(item.url, outbound_url)
+
+        show_button = is_ticket or is_affiliate or self.settings.show_source_inline_button
+        button_label = "🎟 Купити квитки ↗️" if is_ticket else ("Детальніше ↗️" if is_affiliate else "Більше в джерелі ↗️")
+
         target_chat = self._target_chat()
         try:
             result = await self.client.send_message(
                 target_chat,
                 text,
-                source_url=item.url,
+                source_url=outbound_url,
                 image_url=self._image_url(item, rewrite),
+                button_label=button_label,
+                show_button=show_button,
             )
         except Exception:
             self.db.mark_item_status(item_id, ItemStatus.FAILED)
@@ -41,6 +59,7 @@ class Publisher:
         )
         self.db.mark_item_status(item_id, ItemStatus.PUBLISHED if self.settings.auto_publish else ItemStatus.NEEDS_REVIEW)
         await self._maybe_publish_ad_slot(target_chat)
+        await self.monetization.maybe_publish_cross_promo()
         return result
 
     def _image_url(self, item: NormalizedItem, rewrite: RewriteResult | None = None) -> str | None:
@@ -64,6 +83,6 @@ class Publisher:
         organic_count = self.db.published_post_count("organic")
         if organic_count == 0 or organic_count % cadence != 0:
             return
-        text = self.formatter.format_ad_slot()
-        result = await self.client.send_message(target_chat, text)
+        text = self.monetization.format_ad_slot_pitch()
+        result = await self.client.send_message(target_chat, text, show_button=False)
         self.db.insert_ad_slot_post(result.message_id, result.chat_id or target_chat, text)

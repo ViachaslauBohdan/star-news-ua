@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import html
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+import structlog
+
+from app.config import Settings
+from app.db import Database
+from app.telegram.bot_client import TelegramBotClient
+
+log = structlog.get_logger()
+
+TICKET_DOMAINS = (
+    "concert.ua",
+    "karabas.com",
+    "kontramarka.ua",
+    "ticketsbox.com",
+    "mticket.ua",
+    "mticket.eu",
+)
+
+
+def parse_affiliate_rules(raw_json: str) -> dict[str, dict[str, str]]:
+    if not raw_json:
+        return {}
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for domain, params in parsed.items():
+        if isinstance(domain, str) and isinstance(params, dict):
+            clean_domain = domain.strip().casefold().lstrip(".")
+            clean_params = {str(k).strip(): str(v).strip() for k, v in params.items() if str(k).strip() and str(v).strip()}
+            if clean_domain and clean_params:
+                out[clean_domain] = clean_params
+    return out
+
+
+def apply_affiliate_url(url: str, affiliate_rules: dict[str, dict[str, str]]) -> tuple[str, bool]:
+    """Attach partner/affiliate/UTM query parameters to matching monetizable domains."""
+    if not url or not affiliate_rules:
+        return url, False
+    parsed = urlparse(url)
+    host = (parsed.netloc or "").casefold()
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return url, False
+
+    matched_params: dict[str, str] | None = None
+    for domain, params in affiliate_rules.items():
+        if host == domain or host.endswith(f".{domain}"):
+            matched_params = params
+            break
+    if not matched_params:
+        return url, False
+
+    existing = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    changed = False
+    for key, value in matched_params.items():
+        if existing.get(key) != value:
+            existing[key] = value
+            changed = True
+    if not changed:
+        return url, True
+    updated = urlunparse(parsed._replace(query=urlencode(existing)))
+    return updated, True
+
+
+def is_ticket_url(url: str) -> bool:
+    host = (urlparse(url or "").netloc or "").casefold()
+    if host.startswith("www."):
+        host = host[4:]
+    return any(host == domain or host.endswith(f".{domain}") for domain in TICKET_DOMAINS)
+
+
+class MonetizationService:
+    def __init__(self, settings: Settings, db: Database, client: TelegramBotClient | None = None):
+        self.settings = settings
+        self.db = db
+        self.client = client or TelegramBotClient(settings.telegram_bot_token, dry_run=settings.dry_run)
+
+    def _target_chat(self) -> str:
+        if self.settings.auto_publish:
+            return self.settings.telegram_channel_id
+        return self.settings.telegram_admin_chat_id or self.settings.telegram_channel_id
+
+    def is_top_hold_active(self, now: datetime | None = None) -> bool:
+        return self.db.active_top_hold_campaign(self.settings.app_profile, now=now) is not None
+
+    async def process_ad_lifecycle(self, now: datetime | None = None) -> dict[str, Any]:
+        ref = (now or datetime.now(UTC)).astimezone(UTC)
+        deleted_count = 0
+        published_count = 0
+
+        # 1. Auto-delete expired 1/24 and 2/48 sponsored posts.
+        for campaign in self.db.expired_ad_campaigns_to_delete(self.settings.app_profile, now=ref):
+            chat_id = campaign.get("telegram_chat_id") or self._target_chat()
+            msg_id = campaign.get("telegram_message_id")
+            if chat_id and msg_id:
+                ok = await self.client.delete_message(str(chat_id), int(msg_id))
+                if ok:
+                    self.db.mark_ad_campaign_deleted(int(campaign["id"]))
+                    deleted_count += 1
+                    log.info("ad_campaign_deleted", campaign_id=campaign["id"], advertiser=campaign["advertiser"])
+
+        # 2. Publish due scheduled ad campaigns (if no other paid ad currently holds top).
+        if not self.is_top_hold_active(now=ref):
+            due = self.db.due_ad_campaigns(self.settings.app_profile, now=ref)
+            if due:
+                campaign = due[0]
+                target_chat = self._target_chat()
+                if target_chat:
+                    cta_url = campaign.get("cta_url") or None
+                    cta_label = campaign.get("cta_label") or ("Детальніше ↗️" if cta_url else None)
+                    result = await self.client.send_message(
+                        target_chat,
+                        campaign["text_html"],
+                        source_url=cta_url,
+                        image_url=campaign.get("image_url") or None,
+                        button_label=cta_label,
+                        show_button=bool(cta_url),
+                    )
+                    delete_hours = campaign.get("delete_after_hours")
+                    delete_at = (
+                        (ref + timedelta(hours=int(delete_hours))).isoformat()
+                        if delete_hours is not None and int(delete_hours) > 0
+                        else None
+                    )
+                    self.db.mark_ad_campaign_published(
+                        int(campaign["id"]),
+                        telegram_message_id=result.message_id,
+                        telegram_chat_id=result.chat_id or target_chat,
+                        published_at=ref.isoformat(),
+                        delete_at=delete_at,
+                    )
+                    self.db.record_special_post(
+                        telegram_message_id=result.message_id,
+                        telegram_chat_id=result.chat_id or target_chat,
+                        published_text=campaign["text_html"],
+                        post_type="sponsored_ad",
+                        category="money",
+                        source_name=f"Ad: {campaign['advertiser']}",
+                    )
+                    published_count += 1
+                    log.info(
+                        "ad_campaign_published",
+                        campaign_id=campaign["id"],
+                        advertiser=campaign["advertiser"],
+                        format_type=campaign["format_type"],
+                        price_uah=campaign["price_uah"],
+                    )
+
+        return {
+            "published_ads": published_count,
+            "deleted_ads": deleted_count,
+            "top_hold_active": self.is_top_hold_active(now=ref),
+        }
+
+    async def maybe_publish_cross_promo(self) -> bool:
+        cadence = self.settings.cross_promo_every_n_posts
+        sister = (self.settings.sister_channel_handle or "").strip()
+        if cadence <= 0 or not sister:
+            return False
+        organic_count = self.db.published_post_count("organic")
+        if organic_count == 0 or organic_count % cadence != 0:
+            return False
+
+        target_chat = self._target_chat()
+        if not target_chat:
+            return False
+        handle_clean = sister if sister.startswith("@") else f"@{sister}"
+        sister_url = f"https://t.me/{handle_clean.lstrip('@')}"
+
+        if self.settings.content_scope == "ukraine_news":
+            pitch = (
+                self.settings.sister_channel_pitch
+                or "Головні інсайди українського шоубізнесу, зіркові історії та афіша топових концертів без зайвого шуму."
+            )
+            title = "Хочете перепочити від новин?"
+            cta_label = f"Підписатися на {handle_clean} ↗️"
+            brand = '<b><a href="https://t.me/topnewsuaUKR">TOPNEWS UA</a></b>'
+        else:
+            pitch = (
+                self.settings.sister_channel_pitch
+                or "Головні новини України та світу за 30 секунд — тільки факти, блискавки й жодної води."
+            )
+            title = "Головні новини України — першими"
+            cta_label = f"Читати {handle_clean} ↗️"
+            brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
+
+        text = (
+            f"✨ <b>{html.escape(title)}</b>\n\n"
+            f"{html.escape(pitch)}\n\n"
+            f'👉 <a href="{html.escape(sister_url, quote=True)}">{html.escape(handle_clean)}</a> · {brand}'
+        )
+        result = await self.client.send_message(
+            target_chat,
+            text,
+            source_url=sister_url,
+            button_label=cta_label,
+            show_button=True,
+        )
+        self.db.record_special_post(
+            telegram_message_id=result.message_id,
+            telegram_chat_id=result.chat_id or target_chat,
+            published_text=text,
+            post_type="cross_promo",
+            category="social",
+            source_name=f"CrossPromo:{handle_clean}",
+        )
+        return True
+
+    def format_ad_slot_pitch(self) -> str:
+        contact = (self.settings.ad_contact_handle or "").strip()
+        contact_line = (
+            f"📩 Написати щодо розміщення: {html.escape(contact)}"
+            if contact
+            else "📩 Написати щодо розміщення: адміністратору каналу"
+        )
+        if self.settings.content_scope == "ukraine_news":
+            return (
+                "📢 <b>Відкрито рекламні слоти в TOPNEWS UA</b>\n\n"
+                "▪️ Формати: <b>1/24</b> (1 год у топі / 24 год у стрічці), <b>2/48</b>, або без видалення\n"
+                "▪️ Доступне пакетне розміщення одразу в 2 каналах (TOPNEWS UA + UA Stars News) зі знижкою 20%\n\n"
+                f"{contact_line}"
+            )
+        return (
+            "📢 <b>Відкрито рекламні та афішні слоти в UA Stars News</b>\n\n"
+            "▪️ Афіші концертів, прем’єри треків, інтеграції брендів та нативні спецпроєкти\n"
+            "▪️ Формати: <b>1/24</b>, <b>2/48</b>, або пакет на 2 канали (UA Stars + TOPNEWS UA) -20%\n\n"
+            f"{contact_line}"
+        )
+
+    def format_media_kit(self) -> dict[str, Any]:
+        contact = (self.settings.ad_contact_handle or "@admin").strip()
+        revenue = self.db.ad_revenue_summary(self.settings.app_profile)
+        organic_total = self.db.published_post_count("organic")
+        is_news = self.settings.content_scope == "ukraine_news"
+
+        if is_news:
+            bio = (
+                "⚡️ Головні новини України та світу — першими. Лише факти без води.\n"
+                "☀️ Дайджести щодня о 08:30 та 21:30.\n"
+                f"📩 Реклама / співпраця: {contact} | Шоубіз: @uastarsnews"
+            )
+            channel_name = "TOPNEWS UA (@topnewsuaUKR)"
+        else:
+            bio = (
+                "🔥 Український шоубізнес, зіркові інсайди, прем’єри та афіша концертів.\n"
+                "🎟 Свіжі події й квитки щодня.\n"
+                f"📩 Реклама / афіші / релізи: {contact} | Новини: @topnewsuaUKR"
+            )
+            channel_name = "UA Stars News (@uastarsnews)"
+
+        rate_card = (
+            f"📊 Медіакіт: {channel_name}\n"
+            f"• Опубліковано органічних постів: {organic_total}\n"
+            f"• Формати реклами:\n"
+            f"  — 1/24 (1 год у топі, 24 год у стрічці)\n"
+            f"  — 2/48 (2 год у топі, 48 год у стрічці)\n"
+            f"  — Без видалення + закріп\n"
+            f"  — Пакет TOPNEWS UA + UA Stars News (-20%)\n"
+            f"• Контакт для бронювання: {contact}"
+        )
+        return {
+            "channel": channel_name,
+            "recommended_bio": bio,
+            "rate_card": rate_card,
+            "revenue": revenue,
+            "monetization_checklist": [
+                "Додати канал у TGStat.com та Telemetr.io для відкритої статистики",
+                "Додати канал на біржі Telega.in / Collaborator / Adsell",
+                "Заповнити AD_CONTACT_HANDLE і AFFILIATE_PARAMS_JSON у GitHub Secrets / .env",
+                "Бронювати рекламу командою: python -m app.main ad-add --advertiser ... --format 1/24 --price ...",
+            ],
+        }

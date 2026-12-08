@@ -24,6 +24,8 @@ from app.services.news_format import (
     _clean_source_headline,
     _extract_quote,
     _headline_candidate,
+    _headline_prefix,
+    _news_footer_line,
     _short_line as news_short_line,
     _supporting_detail_lines,
     build_news_blocks,
@@ -69,12 +71,14 @@ class RewriteService:
         api_key: str = "",
         model: str = "gpt-4o-mini",
         content_scope: str = "stars",
+        base_url: str = "",
     ):
         self.language = language
         self.enable_openai = enable_openai and bool(api_key)
         self.api_key = api_key
         self.model = model
         self.content_scope = content_scope
+        self.base_url = (base_url or "").strip()
 
     def _is_ukraine_news(self, item: NormalizedItem) -> bool:
         return self.content_scope == "ukraine_news"
@@ -90,7 +94,10 @@ class RewriteService:
     def _rewrite_with_openai(self, item: NormalizedItem) -> RewriteResult:
         from openai import OpenAI
 
-        client = OpenAI(api_key=self.api_key)
+        client_kwargs: dict[str, Any] = {"api_key": self.api_key}
+        if self.base_url:
+            client_kwargs["base_url"] = self.base_url
+        client = OpenAI(**client_kwargs)
         snippet = truncate(self._story_text(item.raw_snippet or item.raw_body), 1000)
         if self._is_ukraine_news(item):
             system_prompt = NEWS_REWRITE_SYSTEM_PROMPT
@@ -287,8 +294,36 @@ class RewriteService:
             image_query=image_query_out,
         )
 
+    def _rewrite_result_from_news_json(self, payload: dict[str, Any], item: NormalizedItem) -> RewriteResult | None:
+        hook_raw = self._clean_text(str(payload.get("hook") or payload.get("short_title") or ""))
+        body_raw = self._sanitize_openai_post_text(str(payload.get("text") or "")).strip()
+        headline = _clean_source_headline(hook_raw) if hook_raw else ""
+        if not headline or len(headline) < 16 or not body_raw:
+            return None
+        prefix = _headline_prefix(item.category, headline)
+        lead = f"{prefix} <b>{self._html(truncate(headline, 105))}</b>" if prefix else f"<b>{self._html(truncate(headline, 105))}</b>"
+        raw_lines = [self._clean_text(line).lstrip("▪️•-— ") for line in body_raw.splitlines() if line.strip()]
+        bullets = [self._ensure_sentence(truncate(line, 180)) for line in raw_lines if len(line) >= 20][:2]
+        blocks = [lead]
+        if len(bullets) >= 2:
+            blocks.append("\n".join(f"▪️ {self._html(b)}" for b in bullets))
+        elif bullets:
+            blocks.append(self._html(bullets[0]))
+        blocks.append(_news_footer_line(item))
+        final_text = sanitize_news_copy("\n\n".join(blocks))
+        return RewriteResult(
+            hook=headline,
+            text=final_text,
+            short_title=truncate(headline, 90),
+            hashtags=[news_hashtag_for_category(item.category)],
+            image_query=None,
+        )
+
     def _coerce_result(self, payload: dict[str, Any], item: NormalizedItem) -> RewriteResult:
         if self._is_ukraine_news(item):
+            llm_news = self._rewrite_result_from_news_json(payload, item)
+            if llm_news is not None:
+                return llm_news
             return self._fallback_rewrite(item)
 
         if item.matched_entities and self._is_stars_llm_json_payload(payload):

@@ -10,6 +10,8 @@ from app.config import get_settings
 from app.db import Database
 from app.logging_config import configure_logging
 from app.services.analytics import AnalyticsService
+from app.services.digest import DigestService
+from app.services.monetization import MonetizationService
 from app.services.source_runner import SourceRunner, run_forever
 
 
@@ -18,11 +20,36 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--env-file", default=None, help="Optional env overlay, for example .env.news")
     parser.add_argument(
         "command",
-        choices=["init-db", "scan-once", "scan-only", "publish-one", "publish-ready", "run", "summary", "source-health"],
+        choices=[
+            "init-db",
+            "scan-once",
+            "scan-only",
+            "publish-one",
+            "publish-ready",
+            "publish-digest",
+            "ad-lifecycle",
+            "ad-add",
+            "ad-list",
+            "ad-revenue",
+            "media-kit",
+            "run",
+            "summary",
+            "source-health",
+        ],
         nargs="?",
         default="scan-once",
     )
     parser.add_argument("--limit", type=int, default=50, help="Maximum health rows to print")
+    parser.add_argument("--slot", choices=["morning", "evening"], default="evening", help="Digest slot")
+    parser.add_argument("--force", action="store_true", help="Force digest even if already sent today")
+    parser.add_argument("--advertiser", default="", help="Advertiser name for ad-add")
+    parser.add_argument("--format", dest="ad_format", choices=["1/24", "2/48", "permanent"], default="1/24")
+    parser.add_argument("--price", type=int, default=0, help="Campaign price in UAH")
+    parser.add_argument("--text", default="", help="HTML ad copy for ad-add")
+    parser.add_argument("--image-url", default="", help="Optional image URL for ad-add")
+    parser.add_argument("--cta-label", default="", help="Optional CTA button label for ad-add")
+    parser.add_argument("--cta-url", default="", help="Optional CTA button URL for ad-add")
+    parser.add_argument("--scheduled-at", default="", help="ISO timestamp when the ad should publish (default: now)")
     return parser
 
 
@@ -56,7 +83,11 @@ async def async_main() -> None:
     db = Database(settings.db_path, database_url=settings.database_url)
     try:
         db.migrate()
-        db.seed_defaults(settings.app_profile, enable_telethon_sources=settings.enable_telethon_sources)
+        db.seed_defaults(
+            settings.app_profile,
+            enable_telethon_sources=settings.enable_telethon_sources,
+            enable_telegram_public_sources=settings.enable_telegram_public_sources,
+        )
 
         if args.command == "init-db":
             print(f"Database initialized at {settings.db_path}")
@@ -66,6 +97,39 @@ async def async_main() -> None:
             return
         if args.command == "source-health":
             print(json.dumps(db.recent_source_health(args.limit), ensure_ascii=False, indent=2))
+            return
+        if args.command == "media-kit":
+            print(json.dumps(MonetizationService(settings, db).format_media_kit(), ensure_ascii=False, indent=2))
+            return
+        if args.command == "ad-add":
+            if not args.advertiser or not args.text:
+                raise SystemExit("--advertiser and --text are required for ad-add")
+            campaign_id = db.create_ad_campaign(
+                channel_profile=settings.app_profile,
+                advertiser=args.advertiser,
+                format_type=args.ad_format,
+                text_html=args.text,
+                price_uah=args.price,
+                scheduled_at=args.scheduled_at or None,
+                image_url=args.image_url or None,
+                cta_label=args.cta_label or None,
+                cta_url=args.cta_url or None,
+            )
+            print(json.dumps({"campaign_id": campaign_id, "status": "scheduled", "format": args.ad_format}, ensure_ascii=False))
+            return
+        if args.command == "ad-list":
+            print(json.dumps(db.list_ad_campaigns(channel_profile=settings.app_profile), ensure_ascii=False, indent=2))
+            return
+        if args.command == "ad-revenue":
+            print(json.dumps(db.ad_revenue_summary(channel_profile=settings.app_profile), ensure_ascii=False, indent=2))
+            return
+        if args.command == "ad-lifecycle":
+            result = await MonetizationService(settings, db).process_ad_lifecycle()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return
+        if args.command == "publish-digest":
+            result = await DigestService(settings, db).publish_digest(slot=args.slot, force=args.force)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return
         if args.command == "run":
             acquired, lock_file, lock_path = _acquire_run_lock(settings)

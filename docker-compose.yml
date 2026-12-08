@@ -1,0 +1,58 @@
+services:
+  topnews-ua:
+    build: .
+    container_name: topnews-ua-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_PROFILE: news
+      CONTENT_SCOPE: ukraine_news
+      TELEGRAM_CHANNEL_ID: "@topnewsuaUKR"
+      DATABASE_URL: ${SUPABASE_NEWS_DATABASE_URL}
+      DB_PATH: data/news.db
+      DRY_RUN: "false"
+      AUTO_PUBLISH: "true"
+      ENABLE_TELETHON_SOURCES: "true"
+      ENABLE_TELEGRAM_PUBLIC_SOURCES: "true"
+      QUIET_HOURS_ENABLED: "true"
+      QUIET_HOURS_START: "23"
+      QUIET_HOURS_END: "7"
+      SCAN_INTERVAL_MINUTES: "1"
+      DELAYED_PUBLISH_SECONDS: "30"
+      MAX_PUBLISH_PER_RUN: "2"
+      MAX_ITEM_AGE_HOURS: "2"
+      REQUIRE_PUBLISHED_AT_FOR_FRESHNESS: "true"
+      CROSS_PROMO_EVERY_N_POSTS: "15"
+      SISTER_CHANNEL_HANDLE: "@uastarsnews"
+      SOURCE_FETCH_CONCURRENCY: "8"
+    volumes:
+      - ./data:/app/data
+
+  ua-stars:
+    build: .
+    container_name: ua-stars-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_PROFILE: stars
+      CONTENT_SCOPE: stars
+      TELEGRAM_CHANNEL_ID: "@uastarsnews"
+      DATABASE_URL: ${DATABASE_URL_STARS}
+      DB_PATH: data/stars.db
+      DRY_RUN: "false"
+      AUTO_PUBLISH: "true"
+      QUIET_HOURS_ENABLED: "true"
+      QUIET_HOURS_START: "23"
+      QUIET_HOURS_END: "7"
+      SCAN_INTERVAL_MINUTES: "2"
+      DELAYED_PUBLISH_SECONDS: "60"
+      MAX_PUBLISH_PER_RUN: "2"
+      MAX_ITEM_AGE_HOURS: "4"
+      REQUIRE_PUBLISHED_AT_FOR_FRESHNESS: "true"
+      CROSS_PROMO_EVERY_N_POSTS: "12"
+      SISTER_CHANNEL_HANDLE: "@topnewsuaUKR"
+      SOURCE_FETCH_CONCURRENCY: "8"
+    volumes:
+      - ./data:/app/data

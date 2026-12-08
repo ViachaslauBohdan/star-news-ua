@@ -1,0 +1,84 @@
+name: Daily Telegram Digests
+
+on:
+  schedule:
+    # 06:30 UTC = 08:30 Kyiv (winter) / 09:30 Kyiv (summer)
+    - cron: "30 6 * * *"
+    # 19:30 UTC = 21:30 Kyiv (winter) / 22:30 Kyiv (summer)
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Digest slot (morning or evening)"
+        required: true
+        default: "evening"
+        type: choice
+        options:
+          - morning
+          - evening
+
+permissions:
+  contents: read
+
+jobs:
+  digest-news:
+    name: Daily Digest TOPNEWS UA
+    runs-on: ubuntu-latest
+    environment: "ua stars"
+    timeout-minutes: 5
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHANNEL_ID: "@topnewsuaUKR"
+      DATABASE_URL: ${{ secrets.SUPABASE_NEWS_DATABASE_URL }}
+      AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
+      SISTER_CHANNEL_HANDLE: "@uastarsnews"
+      APP_PROFILE: news
+      CONTENT_SCOPE: ukraine_news
+      DRY_RUN: "false"
+      AUTO_PUBLISH: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Publish TOPNEWS UA digest
+        run: |
+          SLOT="${{ github.event.inputs.slot }}"
+          if [ -z "$SLOT" ]; then
+            HOUR=$(date -u +%H)
+            if [ "$HOUR" -lt 12 ]; then SLOT="morning"; else SLOT="evening"; fi
+          fi
+          python -m app.main publish-digest --slot "$SLOT"
+
+  digest-stars:
+    name: Daily Digest UA Stars
+    runs-on: ubuntu-latest
+    environment: "ua stars"
+    timeout-minutes: 5
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHANNEL_ID: "@uastarsnews"
+      DATABASE_URL: ${{ secrets.DATABASE_URL_STARS }}
+      AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
+      SISTER_CHANNEL_HANDLE: "@topnewsuaUKR"
+      APP_PROFILE: stars
+      CONTENT_SCOPE: stars
+      DRY_RUN: "false"
+      AUTO_PUBLISH: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Publish UA Stars digest
+        run: |
+          SLOT="${{ github.event.inputs.slot }}"
+          if [ -z "$SLOT" ]; then
+            HOUR=$(date -u +%H)
+            if [ "$HOUR" -lt 12 ]; then SLOT="morning"; else SLOT="evening"; fi
+          fi
+          python -m app.main publish-digest --slot "$SLOT"

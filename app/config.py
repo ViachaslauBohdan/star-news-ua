@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     preview_mode: bool = False
     enable_instagram: bool = False
     enable_telethon_sources: bool = False
+    enable_telegram_public_sources: bool = False
     instagram_export_dir: Path = Path("data/social/instagram")
     instagram_feed_url: str = ""
     instagram_handles_json: str = "{}"
@@ -28,6 +29,15 @@ class Settings(BaseSettings):
     relevance_threshold: int = Field(default=60, ge=0, le=100)
     fuzzy_dup_threshold: int = Field(default=88, ge=0, le=100)
     ad_slot_every_n_posts: int = Field(default=0, ge=0)
+    cross_promo_every_n_posts: int = Field(default=0, ge=0)
+    sister_channel_handle: str = ""
+    sister_channel_pitch: str = ""
+    ad_contact_handle: str = ""
+    affiliate_params_json: str = "{}"
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: int = Field(default=23, ge=0, le=23)
+    quiet_hours_end: int = Field(default=7, ge=0, le=23)
+    show_source_inline_button: bool = False
     delayed_publish_seconds: int = Field(default=300, ge=0)
     max_publish_per_run: int = Field(default=3, ge=0)
     max_item_age_hours: int = Field(default=0, ge=0)
@@ -41,6 +51,7 @@ class Settings(BaseSettings):
     user_agent: str = "UAStarsMoneyBot/1.0 (+https://telegram.org)"
     enable_openai: bool = False
     openai_model: str = "gpt-4o-mini"
+    openai_base_url: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

@@ -28,13 +28,17 @@ class TelegramBotClient:
         text: str,
         source_url: str | None = None,
         image_url: str | None = None,
+        *,
+        button_label: str | None = None,
+        show_button: bool = True,
     ) -> TelegramPublishResult:
         if self.dry_run or not self._bot:
             return TelegramPublishResult(sent=False, dry_run=True, text=text, chat_id=chat_id)
 
         reply_markup = None
-        if source_url:
-            reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("Більше в джерелі ↗️", url=source_url)]])
+        if source_url and show_button:
+            label = (button_label or "Більше в джерелі ↗️").strip()
+            reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, url=source_url)]])
 
         if image_url:
             try:
@@ -129,6 +133,15 @@ class TelegramBotClient:
             dry_run=False,
             text=text,
         )
+
+    async def delete_message(self, chat_id: str, message_id: int) -> bool:
+        if self.dry_run or not self._bot:
+            return True
+        try:
+            await self._bot.delete_message(chat_id=chat_id, message_id=message_id)
+            return True
+        except Exception:
+            return False
 
     def _photo_caption(self, text: str, source_url: str | None = None) -> str:
         if len(text) <= 1024:

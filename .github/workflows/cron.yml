@@ -21,6 +21,15 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHANNEL_ID: "@uastarsnews"
       DATABASE_URL: ${{ secrets.DATABASE_URL_STARS }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
+      ENABLE_OPENAI: ${{ vars.ENABLE_OPENAI || 'false' }}
+      AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
+      AD_SLOT_EVERY_N_POSTS: ${{ vars.AD_SLOT_EVERY_N_POSTS || '0' }}
+      CROSS_PROMO_EVERY_N_POSTS: "12"
+      SISTER_CHANNEL_HANDLE: "@topnewsuaUKR"
+      AFFILIATE_PARAMS_JSON: ${{ vars.AFFILIATE_PARAMS_JSON || '{"concert.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"karabas.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"kontramarka.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"ticketsbox.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.eu":{"utm_source":"uastarsnews","utm_medium":"telegram"}}' }}
       APP_PROFILE: stars
       CONTENT_SCOPE: stars
       DB_PATH: data/stars.db
@@ -28,7 +37,10 @@ jobs:
       DRY_RUN: "false"
       AUTO_PUBLISH: "true"
       PREVIEW_MODE: "false"
-      ENABLE_OPENAI: "false"
+      QUIET_HOURS_ENABLED: "true"
+      QUIET_HOURS_START: "23"
+      QUIET_HOURS_END: "7"
+      SHOW_SOURCE_INLINE_BUTTON: "false"
       DELAYED_PUBLISH_SECONDS: "0"
       MAX_PUBLISH_PER_RUN: "2"
       MAX_ITEM_AGE_HOURS: "4"
@@ -65,6 +77,15 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHANNEL_ID: "@topnewsuaUKR"
       DATABASE_URL: ${{ secrets.SUPABASE_NEWS_DATABASE_URL }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
+      ENABLE_OPENAI: ${{ vars.ENABLE_OPENAI || 'false' }}
+      AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
+      AD_SLOT_EVERY_N_POSTS: ${{ vars.AD_SLOT_EVERY_N_POSTS || '0' }}
+      CROSS_PROMO_EVERY_N_POSTS: "15"
+      SISTER_CHANNEL_HANDLE: "@uastarsnews"
+      AFFILIATE_PARAMS_JSON: ${{ vars.AFFILIATE_PARAMS_JSON || '{}' }}
       APP_PROFILE: news
       CONTENT_SCOPE: ukraine_news
       DB_PATH: data/news.db
@@ -72,8 +93,12 @@ jobs:
       DRY_RUN: "false"
       AUTO_PUBLISH: "true"
       PREVIEW_MODE: "false"
-      ENABLE_OPENAI: "false"
       ENABLE_TELETHON_SOURCES: "true"
+      ENABLE_TELEGRAM_PUBLIC_SOURCES: "true"
+      QUIET_HOURS_ENABLED: "true"
+      QUIET_HOURS_START: "23"
+      QUIET_HOURS_END: "7"
+      SHOW_SOURCE_INLINE_BUTTON: "false"
       DELAYED_PUBLISH_SECONDS: "0"
       MAX_PUBLISH_PER_RUN: "2"
       MAX_ITEM_AGE_HOURS: "2"

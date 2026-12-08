@@ -48,6 +48,16 @@ class RelevanceEngine:
         if is_aggregator_item and not matched:
             score = max(score, self._aggregator_score(item, category))
             reasons.append("scope:ukraine_news")
+        elif self.content_scope == "ukraine_news" and not self._looks_like_news_item(item):
+            # Reject lifestyle/horoscope/clickbait sections even if an entity name appears in them.
+            return RelevanceResult(
+                is_relevant=False,
+                matched_entities=[],
+                main_entity=None,
+                category=category,
+                relevance_score=0,
+                reasons=["blocked:news_editorial_filter"],
+            )
         return RelevanceResult(
             is_relevant=(bool(matched) or is_aggregator_item) and score >= self.threshold,
             matched_entities=matched,
@@ -114,8 +124,52 @@ class RelevanceEngine:
         title = normalize_for_match(item.title)
         if len(title) < 18:
             return False
-        blocked = ("погода", "гороскоп", "реклама", "тест", "кросворд", "привітання")
-        return not any(token in title for token in blocked)
+        url_lower = (item.url or "").casefold()
+        blocked_url_sections = (
+            "/tsikavinki/",
+            "/lady/",
+            "/glamur/",
+            "/horoskop",
+            "/astrolog",
+            "/shou-biznes",
+            "/zvezdy/",
+            "/recipes",
+            "/kuhnya",
+            "/moda/",
+            "/krasa/",
+            "/lifestyle/",
+            "/currency",
+            "/weather",
+            "/pogoda",
+            "/video-recipe",
+        )
+        if any(section in url_lower for section in blocked_url_sections):
+            return False
+        blocked_tokens = (
+            "погода",
+            "гороскоп",
+            "знаки зодіаку",
+            "знак зодіаку",
+            "група крові",
+            "ангел землі",
+            "астролог",
+            "таро",
+            "нумеролог",
+            "рецепт",
+            "дієт",
+            "схудн",
+            "реклама",
+            "кросворд",
+            "привітання",
+            "іменини",
+            "яке сьогодні свято",
+            "церковне свято",
+            "народні прикмети",
+            "тест:",
+        )
+        if any(token in title for token in blocked_tokens):
+            return False
+        return " тест " not in f" {title} "
 
     def _contains_alias(self, haystack: str, alias: str) -> bool:
         normalized_alias = normalize_for_match(alias)
