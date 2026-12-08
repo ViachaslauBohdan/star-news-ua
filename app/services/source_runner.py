@@ -150,6 +150,7 @@ class SourceRunner:
             requeued_failed = self.db.requeue_failed_items()
             if requeued_failed:
                 stats.note(f"requeued_failed:{requeued_failed}")
+            self.dedup.preload()
             tracked = self.db.get_tracked_entities()
             relevance = RelevanceEngine(
                 tracked,
@@ -159,6 +160,12 @@ class SourceRunner:
             sources = self._build_sources()
             stats.scanned_sources = len(sources)
             source_results = await self._fetch_sources(sources)
+
+            # Collect candidates needing article-page metadata (dates/photos/lead) across all sources,
+            # then enrich them in parallel instead of serially inside the loop.
+            candidates_by_source: list[tuple[object, list[tuple[RawItem, int | None, object, object]]]] = []
+            enrichment_tasks: list[tuple[RawItem, object]] = []
+            max_total_enrich = 24
             for source, raw_items, fetch_error, metadata_failures, duration_ms in source_results:
                 source_stats = stats.source(source.config.name)
                 source_stats.fetch_error = fetch_error
@@ -175,11 +182,88 @@ class SourceRunner:
                     metadata_fetch_failures=metadata_failures,
                     duration_ms=duration_ms,
                 )
-                enrich_budget = [6]
+                cached_source = self._source_catalog.get(source.config.name) or {}
+                source_id = int(cached_source["id"]) if cached_source.get("id") is not None else None
+                per_source_enrich = 0
+                pending_for_source: list[tuple[RawItem, int | None, object, object]] = []
                 for raw in raw_items:
-                    await self._handle_item(raw, relevance, stats, source=source, enrich_budget=enrich_budget)
+                    raw.metadata.update(
+                        {
+                            "source_priority": cached_source.get("priority", 50),
+                            "source_credibility": cached_source.get("credibility_score", 70),
+                            "source_entertainment_bias": cached_source.get("entertainment_bias_score", 70),
+                        }
+                    )
+                    result = relevance.analyze(raw)
+                    if not result.is_relevant:
+                        source_stats.irrelevant += 1
+                        continue
+                    stats.relevant_count += 1
+                    source_stats.relevant += 1
+                    normalized = self.extractor.normalize(raw, source_id, result)
+                    if normalized.published_at is not None and self._is_too_old_for_publishing(normalized):
+                        source_stats.too_old += 1
+                        stats.note(f"too_old:{raw.source_name}:{raw.url}")
+                        continue
+                    duplicate = self.dedup.check_duplicate(normalized)
+                    if duplicate.reason and duplicate.reason.startswith("retry:") and duplicate.duplicate_group_id:
+                        if self._is_too_old_for_publishing(normalized):
+                            self.db.mark_item_status(duplicate.duplicate_group_id, ItemStatus.IRRELEVANT)
+                            source_stats.too_old += 1
+                            stats.note(f"too_old_retry:{raw.source_name}:{raw.url}")
+                        else:
+                            self.db.mark_item_status(duplicate.duplicate_group_id, ItemStatus.READY)
+                            source_stats.retry += 1
+                            source_stats.queued += 1
+                            stats.note(f"queued_retry:{raw.source_name}:{raw.url}")
+                        continue
+                    if duplicate.is_duplicate:
+                        source_stats.duplicate += 1
+                        stats.note(f"duplicate:{duplicate.reason}:{raw.source_name}:{raw.url}")
+                        continue
+                    pending_for_source.append((raw, source_id, result, normalized))
+                    if (
+                        per_source_enrich < 3
+                        and len(enrichment_tasks) < max_total_enrich
+                        and self._needs_metadata_enrichment(raw, source)
+                    ):
+                        enrichment_tasks.append((raw, source))
+                        per_source_enrich += 1
+                if pending_for_source:
+                    candidates_by_source.append((source, pending_for_source))
+
+            if enrichment_tasks:
+                await self._enrich_batch(enrichment_tasks)
+
+            for source, pending_for_source in candidates_by_source:
+                source_stats = stats.source(source.config.name)
+                for raw, source_id, result, _ in pending_for_source:
+                    normalized = self.extractor.normalize(raw, source_id, result)
+                    if self._is_too_old_for_publishing(normalized):
+                        source_stats.too_old += 1
+                        stats.note(f"too_old:{raw.source_name}:{raw.url}")
+                        continue
+                    duplicate = self.dedup.check_duplicate(normalized)
+                    if duplicate.is_duplicate:
+                        source_stats.duplicate += 1
+                        continue
+                    item_id = self.db.insert_discovered_item(normalized, status=ItemStatus.READY)
+                    if item_id is None:
+                        item_id = self.db.reactivate_irrelevant_item(normalized, status=ItemStatus.READY)
+                        if item_id is None:
+                            continue
+                        stats.note(f"reactivated_previously_irrelevant:{raw.source_name}:{raw.url}")
+                    self.dedup.record_seen(
+                        item_id,
+                        normalized.title,
+                        normalized.similarity_key,
+                        fingerprint=normalized.fingerprint,
+                        canonical_url=normalized.canonical_url,
+                    )
+                    source_stats.queued += 1
+                    stats.note(f"queued_for_publish:{raw.source_name}:{raw.url}")
             if publish_queue:
-                await self._publish_ready_queue(stats)
+                await self._publish_ready_queue(stats, max_items=self.settings.max_publish_per_run or None)
         except Exception as exc:
             stats.error_count += 1
             stats.note(str(exc))
@@ -259,6 +343,35 @@ class SourceRunner:
         )
         await self._publish_ready_queue(stats, max_items=effective_max)
         return stats.published_count
+
+    def _needs_metadata_enrichment(self, raw: RawItem, source) -> bool:
+        if source is None or not hasattr(source, "extract_page_metadata"):
+            return False
+        if raw.metadata.get("source_kind") == "ticket":
+            return False
+        needs_date = raw.published_at is None
+        needs_image = not (raw.metadata.get("image_url") or raw.metadata.get("imageUrl"))
+        needs_snippet = len((raw.snippet or "").strip()) < 80
+        return needs_date or needs_image or needs_snippet
+
+    async def _enrich_batch(self, tasks: list[tuple[RawItem, object]]) -> None:
+        semaphore = asyncio.Semaphore(self.settings.source_fetch_concurrency)
+
+        async def enrich_one(raw: RawItem, source) -> None:
+            async with semaphore:
+                metadata = await asyncio.to_thread(source.extract_page_metadata, raw.url)
+                if not isinstance(metadata, dict):
+                    return
+                if raw.published_at is None and metadata.get("published_at"):
+                    raw.published_at = metadata["published_at"]
+                if not (raw.metadata.get("image_url") or raw.metadata.get("imageUrl")) and metadata.get("image_url"):
+                    raw.metadata["image_url"] = metadata["image_url"]
+                if len((raw.snippet or "").strip()) < 80 and metadata.get("description"):
+                    desc = str(metadata["description"]).strip()
+                    if len(desc) > len((raw.snippet or "").strip()):
+                        raw.snippet = desc
+
+        await asyncio.gather(*(enrich_one(raw, source) for raw, source in tasks))
 
     async def _enrich_raw_item_if_needed(self, raw: RawItem, source, enrich_budget: list[int] | None) -> None:
         if source is None or enrich_budget is None or enrich_budget[0] <= 0:

@@ -323,18 +323,59 @@ class Database:
 
     def seed_defaults(self, app_profile: str = "stars", *, enable_telethon_sources: bool = False) -> None:
         profile = app_profile.strip().lower()
+        now_iso = utc_now_iso()
+        source_rows_pg: list[tuple[Any, ...]] = []
+        source_insert_sqlite: list[tuple[Any, ...]] = []
+        source_update_sqlite: list[tuple[Any, ...]] = []
+        for source in DEFAULT_SOURCES:
+            default_enabled = source.get("enabled", 1)
+            if profile == "news":
+                if source.get("group") == "news":
+                    default_enabled = 1
+                elif source.get("group") == "news_telethon":
+                    default_enabled = 1 if enable_telethon_sources else 0
+                else:
+                    default_enabled = 0
+            source_rows_pg.append(
+                (
+                    source["name"],
+                    source["base_url"],
+                    source["type"],
+                    bool(default_enabled),
+                    source.get("priority", 50),
+                    source.get("credibility_score", 70),
+                    source.get("entertainment_bias_score", 70),
+                    now_iso,
+                )
+            )
+            source_insert_sqlite.append(
+                (
+                    source["name"],
+                    source["base_url"],
+                    source["type"],
+                    default_enabled,
+                    source.get("priority", 50),
+                    source.get("credibility_score", 70),
+                    source.get("entertainment_bias_score", 70),
+                    now_iso,
+                )
+            )
+            source_update_sqlite.append(
+                (
+                    source["base_url"],
+                    source["type"],
+                    default_enabled,
+                    source.get("priority", 50),
+                    source.get("credibility_score", 70),
+                    source.get("entertainment_bias_score", 70),
+                    source["name"],
+                )
+            )
+
         with self.connect() as conn:
-            for source in DEFAULT_SOURCES:
-                default_enabled = source.get("enabled", 1)
-                if profile == "news":
-                    if source.get("group") == "news":
-                        default_enabled = 1
-                    elif source.get("group") == "news_telethon":
-                        default_enabled = 1 if enable_telethon_sources else 0
-                    else:
-                        default_enabled = 0
-                if self.is_postgres:
-                    conn.execute(
+            if self.is_postgres:
+                with conn.cursor() as cur:
+                    cur.executemany(
                         """
                         INSERT INTO sources (
                             name, base_url, type, enabled, priority, credibility_score,
@@ -349,74 +390,48 @@ class Database:
                             credibility_score = EXCLUDED.credibility_score,
                             entertainment_bias_score = EXCLUDED.entertainment_bias_score
                         """,
-                        (
-                            source["name"],
-                            source["base_url"],
-                            source["type"],
-                            bool(default_enabled),
-                            source.get("priority", 50),
-                            source.get("credibility_score", 70),
-                            source.get("entertainment_bias_score", 70),
-                            utc_now_iso(),
-                        ),
+                        source_rows_pg,
                     )
-                else:
-                    conn.execute(
-                        """
-                        INSERT OR IGNORE INTO sources (
-                            name, base_url, type, enabled, priority, credibility_score,
-                            entertainment_bias_score, created_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            source["name"],
-                            source["base_url"],
-                            source["type"],
-                            default_enabled,
-                            source.get("priority", 50),
-                            source.get("credibility_score", 70),
-                            source.get("entertainment_bias_score", 70),
-                            utc_now_iso(),
-                        ),
-                    )
-                    conn.execute(
-                        """
-                        UPDATE sources
-                        SET base_url = ?, type = ?, enabled = ?, priority = ?, credibility_score = ?,
-                            entertainment_bias_score = ?
-                        WHERE name = ?
-                        """,
-                        (
-                            source["base_url"],
-                            source["type"],
-                            default_enabled,
-                            source.get("priority", 50),
-                            source.get("credibility_score", 70),
-                            source.get("entertainment_bias_score", 70),
-                            source["name"],
-                        ),
-                    )
-            for entity in DEFAULT_TRACKED_ENTITIES:
-                if self.is_postgres:
-                    conn.execute(
+                    cur.executemany(
                         """
                         INSERT INTO tracked_entities
                         (name, entity_type, aliases_json, is_active, created_at)
                         VALUES (%s, 'person', %s, TRUE, %s)
                         ON CONFLICT (name) DO NOTHING
                         """,
-                        (entity["name"], Json(entity["aliases"]), utc_now_iso()),
+                        [(entity["name"], Json(entity["aliases"]), now_iso) for entity in DEFAULT_TRACKED_ENTITIES],
                     )
-                else:
-                    conn.execute(
-                        """
-                        INSERT OR IGNORE INTO tracked_entities
-                        (name, entity_type, aliases_json, is_active, created_at)
-                        VALUES (?, 'person', ?, 1, ?)
-                        """,
-                        (entity["name"], json.dumps(entity["aliases"], ensure_ascii=False), utc_now_iso()),
+            else:
+                conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO sources (
+                        name, base_url, type, enabled, priority, credibility_score,
+                        entertainment_bias_score, created_at
                     )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    source_insert_sqlite,
+                )
+                conn.executemany(
+                    """
+                    UPDATE sources
+                    SET base_url = ?, type = ?, enabled = ?, priority = ?, credibility_score = ?,
+                        entertainment_bias_score = ?
+                    WHERE name = ?
+                    """,
+                    source_update_sqlite,
+                )
+                conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO tracked_entities
+                    (name, entity_type, aliases_json, is_active, created_at)
+                    VALUES (?, 'person', ?, 1, ?)
+                    """,
+                    [
+                        (entity["name"], json.dumps(entity["aliases"], ensure_ascii=False), now_iso)
+                        for entity in DEFAULT_TRACKED_ENTITIES
+                    ],
+                )
 
     def get_enabled_sources(self) -> list[Any]:
         with self.connect() as conn:
@@ -789,6 +804,55 @@ class Database:
             )
             out.append((int(row["id"]), item))
         return out
+
+    def preload_dedup_index(self, limit: int = 5000) -> dict[str, Any]:
+        with self.connect() as conn:
+            if self.is_postgres:
+                rows = conn.execute(
+                    """
+                    SELECT di.id, di.fingerprint, di.canonical_url, di.status,
+                           di.title, di.similarity_key, (pp.id IS NOT NULL) AS already_published
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    ORDER BY di.id DESC
+                    LIMIT %s
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT di.id, di.fingerprint, di.canonical_url, di.status,
+                           di.title, di.similarity_key, (pp.id IS NOT NULL) AS already_published
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    ORDER BY di.id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        by_fingerprint: dict[str, dict[str, Any]] = {}
+        by_canonical_url: dict[str, dict[str, Any]] = {}
+        similarity_keys: list[tuple[int, str, str]] = []
+        for idx, row in enumerate(rows):
+            entry = {
+                "id": int(row["id"]),
+                "status": str(row["status"]),
+                "already_published": bool(row["already_published"]),
+            }
+            fp = row["fingerprint"]
+            if fp and fp not in by_fingerprint:
+                by_fingerprint[fp] = entry
+            canon = row["canonical_url"]
+            if canon and canon not in by_canonical_url:
+                by_canonical_url[canon] = entry
+            if idx < 500 and row["similarity_key"]:
+                similarity_keys.append((int(row["id"]), row["title"], row["similarity_key"]))
+        return {
+            "by_fingerprint": by_fingerprint,
+            "by_canonical_url": by_canonical_url,
+            "similarity_keys": similarity_keys,
+        }
 
     def lookup_item_by_fingerprint(self, fingerprint: str) -> dict[str, Any] | None:
         with self.connect() as conn:
