@@ -17,6 +17,7 @@ def make_item(
     fingerprint: str = "fresh",
     title: str = "Зіркова новина",
     url: str = "https://example.com/story",
+    raw_body: str = "",
 ) -> NormalizedItem:
     return NormalizedItem(
         source_name="Test Stars",
@@ -25,6 +26,7 @@ def make_item(
         canonical_url=url,
         published_at=published_at,
         raw_snippet="snippet",
+        raw_body=raw_body,
         matched_entities=["NK"],
         category=category,
         fingerprint=fingerprint,
@@ -51,10 +53,12 @@ def test_stars_item_older_than_freshness_window_is_rejected() -> None:
 
 
 def test_concert_items_are_not_rejected_by_article_freshness() -> None:
-    runner = runner_with_freshness(24)
-    item = make_item(datetime.now(UTC) - timedelta(days=7), category="concerts")
+    runner = runner_with_freshness(4, require_date=True)
+    ticket_item = make_item(None, category="concerts", raw_body="source_kind=ticket")
+    old_concert_article = make_item(datetime.now(UTC) - timedelta(days=365), category="concerts")
 
-    assert runner._is_too_old_for_publishing(item) is False
+    assert runner._is_too_old_for_publishing(ticket_item) is False
+    assert runner._is_too_old_for_publishing(old_concert_article) is True
 
 
 def test_missing_published_at_can_be_allowed_for_sources_without_dates() -> None:
@@ -115,15 +119,19 @@ def test_expire_stale_ready_items_purges_old_and_undated_backlog(tmp_path: Path)
         status=ItemStatus.READY,
     )
     db.insert_discovered_item(
-        make_item(now - timedelta(days=5), category="concerts", fingerprint="concert", url="https://ex.com/concert"),
+        make_item(now - timedelta(days=5), category="concerts", fingerprint="concert-ticket", url="https://ex.com/ticket", raw_body="source_kind=ticket"),
+        status=ItemStatus.READY,
+    )
+    db.insert_discovered_item(
+        make_item(now - timedelta(days=200), category="concerts", fingerprint="old-concert-news", url="https://ex.com/dorofeeva-2025"),
         status=ItemStatus.READY,
     )
 
     expired = db.expire_stale_ready_items(2, require_published_at=True, now=now)
 
-    assert expired == 2
+    assert expired == 3
     remaining = [item.fingerprint for _id, item in db.ready_items_for_publish(limit=10)]
-    assert set(remaining) == {"fresh", "concert"}
+    assert set(remaining) == {"fresh", "concert-ticket"}
 
 
 def test_parse_ukrainian_dates_and_archive_url_dates() -> None:

@@ -802,7 +802,9 @@ class SourceRunner:
     def _is_too_old_for_publishing(self, item) -> bool:
         if self.settings.max_item_age_hours <= 0:
             return False
-        if item.category == "concerts":
+        # Only actual upcoming ticket-marketplace listings bypass article freshness;
+        # regular news/showbiz articles mentioning a concert must still be fresh.
+        if "source_kind=ticket" in (item.raw_body or ""):
             return False
         if item.published_at is None:
             return self.settings.require_published_at_for_freshness

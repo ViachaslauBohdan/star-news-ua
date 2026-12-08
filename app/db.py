@@ -744,7 +744,7 @@ class Database:
             if self.is_postgres:
                 rows = conn.execute(
                     """
-                    SELECT id, published_at, created_at, category
+                    SELECT id, published_at, created_at, category, raw_body
                     FROM discovered_items
                     WHERE status IN (%s, %s)
                     """,
@@ -753,7 +753,7 @@ class Database:
             else:
                 rows = conn.execute(
                     """
-                    SELECT id, published_at, created_at, category
+                    SELECT id, published_at, created_at, category, raw_body
                     FROM discovered_items
                     WHERE status IN (?, ?)
                     """,
@@ -762,7 +762,9 @@ class Database:
 
             stale_ids: list[int] = []
             for row in rows:
-                if row["category"] == "concerts":
+                # Only actual upcoming ticket-marketplace listings bypass article age checks;
+                # news/showbiz articles that merely mention a concert MUST obey strict freshness.
+                if "source_kind=ticket" in (row["raw_body"] or ""):
                     continue
                 raw_pub = row["published_at"]
                 raw_created = row["created_at"]

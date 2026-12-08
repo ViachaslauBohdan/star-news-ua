@@ -33,6 +33,16 @@ class RelevanceEngine:
         self.content_scope = content_scope
 
     def analyze(self, item: RawItem) -> RelevanceResult:
+        url_lower = (item.url or "").casefold()
+        if "://promo." in url_lower or "/promo/" in url_lower:
+            return RelevanceResult(
+                is_relevant=False,
+                matched_entities=[],
+                main_entity=None,
+                category="other",
+                relevance_score=0,
+                reasons=["blocked:promo_url"],
+            )
         haystack = normalize_for_match(" ".join([item.title, item.snippet, item.raw_body]))
         matched: list[str] = []
         reasons: list[str] = []

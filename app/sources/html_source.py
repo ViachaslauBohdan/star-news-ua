@@ -118,5 +118,5 @@ class HTMLSource(BaseSource):
         }
         if title.strip().casefold() in blocked_titles:
             return False
-        blocked_url_parts = ("/tag/", "/tags/", "/author/", "/search", "/weather", "/currency", "#", "mailto:")
+        blocked_url_parts = ("/tag/", "/tags/", "/author/", "/search", "/weather", "/currency", "://promo.", "/promo/", "#", "mailto:")
         return not any(part in url for part in blocked_url_parts)
