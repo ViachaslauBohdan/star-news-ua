@@ -1,9 +1,8 @@
 name: Telegram news bot
 
 on:
-  schedule:
-    # Off-minute 10-minute cadence avoids GitHub's :00/:05 thundering-herd drops
-    - cron: "3,13,23,33,43,53 * * * *"
+  # Triggered every 5 minutes by an external cron-job.org job via the
+  # workflow_dispatch API (GitHub's own schedule proved unreliable here).
   workflow_dispatch:
 
 permissions:

@@ -17,7 +17,7 @@ Each profile has its own durable PostgreSQL database and publication queue. The 
 | Sources | RSS, selector-based HTML and event-listing adapters |
 | Persistence | SQLite for local development; PostgreSQL for hosted queues |
 | Delivery | Telegram Bot API, HTML-safe copy and image-to-text fallback |
-| Scheduling | GitHub Actions every five minutes; one oldest queued post per profile per run |
+| Scheduling | cron-job.org triggers the GitHub Actions workflow every five minutes (workflow_dispatch API); one oldest queued post per profile per run |
 | Quality controls | Freshness window, entity relevance, exact and fuzzy deduplication, source diagnostics |
 | Tests | Pytest suite covering formatting, filtering, deduplication, source parsing, queues and publishing |
 
@@ -25,7 +25,7 @@ Each profile has its own durable PostgreSQL database and publication queue. The 
 
 ```mermaid
 flowchart TB
-    scheduler[GitHub Actions<br/>every 5 minutes]
+    scheduler[cron-job.org → GitHub Actions<br/>every 5 minutes]
     code[Shared Python codebase]
     scheduler --> stars_job
     scheduler --> news_job
