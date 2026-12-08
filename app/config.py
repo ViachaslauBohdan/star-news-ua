@@ -35,9 +35,9 @@ class Settings(BaseSettings):
 
     db_path: Path = Path("data/app.db")
     database_url: str = ""
-    cron_secret: str = ""
     log_level: str = "INFO"
     http_timeout_seconds: int = Field(default=15, ge=1)
+    source_fetch_concurrency: int = Field(default=4, ge=1, le=8)
     user_agent: str = "UAStarsMoneyBot/1.0 (+https://telegram.org)"
     enable_openai: bool = False
     openai_model: str = "gpt-4o-mini"

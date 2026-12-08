@@ -141,6 +141,27 @@ class Database:
                     error_count INTEGER NOT NULL DEFAULT 0,
                     notes TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS source_run_metrics (
+                    run_id INTEGER NOT NULL REFERENCES system_runs(id),
+                    source_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    fetched INTEGER NOT NULL DEFAULT 0,
+                    relevant INTEGER NOT NULL DEFAULT 0,
+                    irrelevant INTEGER NOT NULL DEFAULT 0,
+                    too_old INTEGER NOT NULL DEFAULT 0,
+                    duplicate INTEGER NOT NULL DEFAULT 0,
+                    queued INTEGER NOT NULL DEFAULT 0,
+                    retry INTEGER NOT NULL DEFAULT 0,
+                    published INTEGER NOT NULL DEFAULT 0,
+                    fetch_error TEXT NOT NULL DEFAULT '',
+                    metadata_fetch_failures INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    recorded_at TEXT NOT NULL,
+                    PRIMARY KEY (run_id, source_name)
+                );
+                CREATE INDEX IF NOT EXISTS idx_source_run_metrics_recent
+                    ON source_run_metrics(source_name, run_id DESC);
                 """
             )
             self._ensure_column(conn, "published_posts", "post_type", "TEXT NOT NULL DEFAULT 'organic'")
@@ -245,6 +266,31 @@ class Database:
                     notes TEXT
                 )
                 """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS source_run_metrics (
+                    run_id BIGINT NOT NULL REFERENCES system_runs(id),
+                    source_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    fetched INTEGER NOT NULL DEFAULT 0,
+                    relevant INTEGER NOT NULL DEFAULT 0,
+                    irrelevant INTEGER NOT NULL DEFAULT 0,
+                    too_old INTEGER NOT NULL DEFAULT 0,
+                    duplicate INTEGER NOT NULL DEFAULT 0,
+                    queued INTEGER NOT NULL DEFAULT 0,
+                    retry INTEGER NOT NULL DEFAULT 0,
+                    published INTEGER NOT NULL DEFAULT 0,
+                    fetch_error TEXT NOT NULL DEFAULT '',
+                    metadata_fetch_failures INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    recorded_at TEXT NOT NULL,
+                    PRIMARY KEY (run_id, source_name)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_source_run_metrics_recent ON source_run_metrics(source_name, run_id DESC)"
             )
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -765,6 +811,61 @@ class Database:
                     ),
                 )
 
+    def record_source_health(self, run_id: int, records: list[dict[str, Any]]) -> None:
+        if not records:
+            return
+        recorded_at = utc_now_iso()
+        values = [
+            (
+                run_id,
+                record["source_name"],
+                record["status"],
+                record["fetched"],
+                record["relevant"],
+                record["irrelevant"],
+                record["too_old"],
+                record["duplicate"],
+                record["queued"],
+                record["retry"],
+                record["published"],
+                record["fetch_error"],
+                record["metadata_fetch_failures"],
+                record["duration_ms"],
+                recorded_at,
+            )
+            for record in records
+        ]
+        placeholders = "%s" if self.is_postgres else "?"
+        placeholders = ", ".join([placeholders] * 15)
+        conflict = "ON CONFLICT (run_id, source_name) DO UPDATE SET " + ", ".join(
+            f"{column} = EXCLUDED.{column}"
+            for column in (
+                "status", "fetched", "relevant", "irrelevant", "too_old", "duplicate",
+                "queued", "retry", "published", "fetch_error", "metadata_fetch_failures",
+                "duration_ms", "recorded_at",
+            )
+        )
+        if not self.is_postgres:
+            conflict = conflict.replace("EXCLUDED.", "excluded.")
+        sql = f"""
+            INSERT INTO source_run_metrics (
+                run_id, source_name, status, fetched, relevant, irrelevant, too_old,
+                duplicate, queued, retry, published, fetch_error, metadata_fetch_failures,
+                duration_ms, recorded_at
+            ) VALUES ({placeholders}) {conflict}
+        """
+        with self.connect() as conn:
+            conn.executemany(sql, values)
+
+    def recent_source_health(self, limit: int = 50) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM source_run_metrics ORDER BY run_id DESC, source_name LIMIT "
+                + ("%s" if self.is_postgres else "?"),
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
     def insert_published_post(
         self,
         discovered_item_id: int,

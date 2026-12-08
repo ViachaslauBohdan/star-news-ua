@@ -1,523 +1,198 @@
 # UA Stars Money Bot
 
-UA Stars Money Bot is a Telegram-first media engine for Ukrainian celebrities, singers, public figures, and entertainment news. It scans selected sources, filters for tracked stars, removes duplicate stories, rewrites relevant items into short Telegram posts, and publishes them in dry-run, admin-review, or auto-publish mode.
+## Dual Telegram Publishing Pipelines
 
-The product is designed around monetization from day one: category tagging, source performance, artist frequency, posting cadence, future engagement metrics, sponsored post support, affiliate ticket links, and ad-slot insertion hooks.
+Two independent, Ukrainian-language Telegram publishing pipelines share one Python codebase:
 
-## What It Does
+- **UA Stars** (`@uastarsnews`) covers Ukrainian entertainment: public figures, music, concerts, showbiz and social-media stories.
+- **TOPNEWS UA** (`@topnewsuaUKR`) covers Ukrainian and international general news.
 
-- Monitors entertainment/news websites by RSS or HTML scraping.
-- Detects stories about a tracked Ukrainian entertainment figure list.
-- Normalizes title, URL, source, date, snippet/body preview, matched people, and category.
-- Blocks exact duplicates with canonical URLs and fingerprints.
-- Blocks near-duplicates with RapidFuzz title similarity.
-- Rewrites stories into Telegram-ready Ukrainian posts by default.
-- Uses OpenAI when enabled, with a safe template fallback when disabled.
-- Publishes to Telegram with HTML formatting and an optional source button.
-- Stores analytics for discovered, relevant, and published content.
+Each profile has its own durable PostgreSQL database and publication queue. The system collects source items, checks freshness and relevance, deduplicates stories, formats a concise Telegram post, and publishes from the oldest eligible queue entry. The current production scheduler is GitHub Actions; OpenAI rewriting is off, so routine publishing does not incur model costs.
 
-## Project Structure
+## At A Glance
+
+| Area | Implementation |
+| --- | --- |
+| Runtime | Python 3.12, asyncio orchestration, bounded concurrent source fetches |
+| Sources | RSS, selector-based HTML and event-listing adapters |
+| Persistence | SQLite for local development; PostgreSQL for hosted queues |
+| Delivery | Telegram Bot API, HTML-safe copy and image-to-text fallback |
+| Scheduling | GitHub Actions every five minutes; one oldest queued post per profile per run |
+| Quality controls | Freshness window, entity relevance, exact and fuzzy deduplication, source diagnostics |
+| Tests | Pytest suite covering formatting, filtering, deduplication, source parsing, queues and publishing |
+
+## System Design
 
 ```text
-ua-stars-money-bot/
-  app/
-    main.py
-    config.py
-    logging_config.py
-    models.py
-    db.py
-    prompts.py
-    constants.py
-    sources/
-    services/
-    telegram/
-    utils/
-  data/
-  tests/
-  .env.example
-  requirements.txt
-  README.md
+RSS / HTML sources
+        |
+        v
+Bounded concurrent fetch --> source diagnostics
+        |
+        v
+Normalize --> freshness --> relevance --> deduplicate
+        |
+        v
+Profile-specific PostgreSQL READY queue
+        |
+        v
+Publish oldest eligible item --> Telegram channel
 ```
 
-## Setup
+The two scheduled jobs share application code but not state. `stars` writes to the stars database; `news` writes to the TOPNEWS database. A profile's scheduled run first publishes one previously queued item, then scans and appends newer discoveries. A backlog is not discarded when a run ends: later runs continue from the oldest remaining item. Queue ordering is insertion order, so newer discoveries cannot jump ahead of older READY items.
 
-Use Python 3.12.
+Source HTTP requests run concurrently with a configurable upper bound (`SOURCE_FETCH_CONCURRENCY`, default `4`). Results are processed in configured source-priority order. Article pages are fetched only to enrich a small number of listings per source, avoiding dozens of slow retries for metadata that feeds or listing cards already provide. Source-level and article-metadata failures are recorded separately.
+
+## Repository Layout
+
+```text
+app/
+  config.py                 Validated environment settings
+  constants.py              Default source and tracked-entity catalogs
+  db.py                     SQLite/PostgreSQL persistence and queue queries
+  main.py                   CLI entry point
+  sources/                  RSS, HTML, ticket and social-source adapters
+  services/                 Collection, relevance, dedup, rewrite and publish pipeline
+  telegram/                 Telegram Bot API integration
+  utils/                    Dates, URLs, text and hashing helpers
+tests/                      Offline unit and integration tests
+.github/workflows/cron.yml  Independent scheduled jobs for both profiles
+sql/schema_postgres.sql     PostgreSQL schema bootstrap
+scripts/                    Local cron and database bootstrap helpers
+```
+
+## Run Locally
+
+Python 3.12 is recommended.
 
 ```bash
-cd ua-stars-money-bot
 python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 cp .env.example .env
-python -m app.main init-db
 ```
 
-Edit `.env` with your Telegram bot token and target chats.
+Configure `.env` for the Stars profile. To run TOPNEWS locally, create an ignored `.env.news` overlay with `APP_PROFILE=news`, `CONTENT_SCOPE=ukraine_news`, `TELEGRAM_CHANNEL_ID=@topnewsuaUKR`, and a separate `DB_PATH` such as `data/news.db`.
 
-## Environment Variables
+Initialize and run a profile:
 
-- `TELEGRAM_BOT_TOKEN`: Bot token from BotFather.
-- `TELEGRAM_CHANNEL_ID`: Public channel or chat ID for auto-publishing.
-- `TELEGRAM_ADMIN_CHAT_ID`: Admin chat for review drafts.
-- `OPENAI_API_KEY`: Optional key for AI rewriting.
-- `APP_PROFILE`: `stars` for the entertainment channel, `news` for a separate general UA news aggregator.
-- `CONTENT_SCOPE`: `stars` for entertainment-only filtering, `ukraine_news` for the broad news profile.
-- `APP_LANGUAGE`: `uk` by default. Posts should stay Ukrainian-only.
-- `DRY_RUN`: When `true`, no real Telegram messages are sent.
-- `AUTO_PUBLISH`: When `true`, posts go directly to `TELEGRAM_CHANNEL_ID`.
-- `PREVIEW_MODE`: Logs drafts without publishing or review sending.
-- `ENABLE_OPENAI`: Enables OpenAI rewriting if an API key is present.
-- `SCAN_INTERVAL_MINUTES`: Default `15`.
-- `RELEVANCE_THRESHOLD`: Default `60`.
-- `FUZZY_DUP_THRESHOLD`: Default `88`.
-- `AD_SLOT_EVERY_N_POSTS`: Reserved monetization knob for ad placement cadence.
-- `DELAYED_PUBLISH_SECONDS`: Minimum delay between posts in a long-lived worker. Scheduled GitHub runs publish at most one post each, so the workflow schedule controls spacing.
-- `MAX_PUBLISH_PER_RUN`: Batch size for a long-lived worker. Scheduled publishing uses `publish-one` and always processes one oldest queued post.
-- `ENABLE_INSTAGRAM`: Enables Instagram ingestion from a compliant provider feed or local JSON exports.
-- `INSTAGRAM_EXPORT_DIR`: Folder for JSON exports. Default `data/social/instagram`.
-- `INSTAGRAM_FEED_URL`: Optional JSON endpoint from a provider/export pipeline.
-- `INSTAGRAM_HANDLES_JSON`: JSON object mapping tracked entity names to Instagram handles.
-- `DB_PATH`: Default `data/app.db`.
-- `DATABASE_URL`: Optional PostgreSQL URL (recommended for Vercel/Supabase production).
-- `CRON_SECRET`: Shared bearer token for `/api/cron` protection (`Authorization: Bearer <CRON_SECRET>`).
-- `LOG_LEVEL`: Default `INFO`.
+```bash
+python -m app.main init-db
+python -m app.main scan-once
+python -m app.main summary
+```
 
-## Separate General News Channel
-
-The stars channel and the broad news channel should run as separate profiles so politics/general news never leaks into the entertainment channel.
-
-Local overlay already prepared:
+Run the news profile by loading `.env` first and applying the `.env.news` overrides:
 
 ```bash
 python -m app.main --env-file .env.news init-db
 python -m app.main --env-file .env.news scan-once
-python -m app.main --env-file .env.news run
+python -m app.main --env-file .env.news summary
 ```
 
-`.env.news` loads `.env` first, then overrides only the news profile values:
-
-- `APP_PROFILE=news`
-- `CONTENT_SCOPE=ukraine_news`
-- `TELEGRAM_CHANNEL_ID=@topnewsuaUKR`
-- `DB_PATH=data/news.db`
-
-The news profile enables only sources marked as the general news group and writes to its own SQLite database.
-
-Optional TV/telethon-adjacent sources can be enabled for TOPNEWS with:
-
-```env
-ENABLE_TELETHON_SOURCES=true
-```
-
-This adds lower-priority sources such as ICTV Fakty, 1+1/TSN main news, Rada, Dim/UATV, Freedom/UATV, We Ukraine, and Podrobnosti. They are intentionally separated from the default portal list so they can be disabled quickly if they become duplicate-heavy or slower than the primary web-native sources.
-
-## Running Locally
-
-Initialize the database and seed default sources/entities:
+Useful one-shot operations:
 
 ```bash
-python -m app.main init-db
+python -m app.main scan-only     # collect and queue; do not publish
+python -m app.main publish-one   # publish at most the oldest queued post
+python -m app.main run           # long-lived local worker
+python -m app.main source-health # recent per-source outcomes
 ```
 
-Run one scan:
+`MAX_PUBLISH_PER_RUN` limits each queue-drain pass in `scan-once`; the workflow uses `publish-one` so its scheduled publishing step always handles at most one item. `scan-only` is suitable for validating collection without sending to a channel. Keep `DRY_RUN=true` and `AUTO_PUBLISH=false` during local setup until credentials and source behavior are verified.
 
-```bash
-python -m app.main scan-once
-```
+## Configuration
 
-Run one scan for the separate news aggregator:
+Settings are loaded from `.env`; `--env-file PATH` overlays that file. Environment variables take precedence. See [.env.example](.env.example) for the full default set.
 
-```bash
-python -m app.main --env-file .env.news scan-once
-```
+| Variable | Purpose |
+| --- | --- |
+| `APP_PROFILE` | `stars` or `news`; selects profile-specific source seeding |
+| `CONTENT_SCOPE` | `stars` or `ukraine_news`; selects editorial filtering and formatting |
+| `TELEGRAM_BOT_TOKEN` | Bot credential; keep it in a secret manager |
+| `TELEGRAM_CHANNEL_ID` | Destination channel, e.g. `@uastarsnews` |
+| `DATABASE_URL` | Optional PostgreSQL connection; empty uses `DB_PATH` SQLite |
+| `DB_PATH` | Local database file, isolated per profile |
+| `AUTO_PUBLISH` / `DRY_RUN` | Delivery controls; use dry-run while validating |
+| `MAX_ITEM_AGE_HOURS` | Rejects stale material; concert/event listings are exempt |
+| `REQUIRE_PUBLISHED_AT_FOR_FRESHNESS` | Optionally reject items with no trustworthy publication date |
+| `RELEVANCE_THRESHOLD` | Minimum relevance score for queue eligibility |
+| `FUZZY_DUP_THRESHOLD` | Similarity threshold for near-duplicate detection |
+| `SOURCE_FETCH_CONCURRENCY` | Maximum simultaneous source fetches, range 1–8 |
+| `HTTP_TIMEOUT_SECONDS` | Per-request timeout before retry handling |
+| `MAX_PUBLISH_PER_RUN` | Batch size per queue-drain pass; the scheduled workflow uses `publish-one` for one item per run |
+| `DELAYED_PUBLISH_SECONDS` | Spacing between posts in a multi-post local/long-lived run; the scheduled workflow publishes one per invocation |
+| `ENABLE_TELETHON_SOURCES` | Includes optional broadcaster/public-service sources for TOPNEWS |
+| `ENABLE_OPENAI` | Optional AI rewrite; disabled in the no-API-cost deployment |
 
-Run continuously:
+Do not commit `.env`, `.env.news`, database files, bot tokens, database URLs, or provider credentials. The repository's `.gitignore` excludes environment files and local databases.
 
-```bash
-python -m app.main run
-```
+## Sources And Editorial Scope
 
-Print an admin analytics summary:
+The Stars profile seeds entertainment and concert sources, including TSN Glamur, UNIAN Lite Stars, Oboz Show, NV Life, Tabloid Pravda, RBC Ukraine Lite, ICTV Fakty Entertainment and ticket/event listings. TOPNEWS seeds a separate set of Ukrainian news portals including Ukrainska Pravda, Suspilne, TSN, UNIAN, RBC Ukraine, NV, Liga, Hromadske, BBC Ukraine, Ukrinform and others. Optional TV/broadcaster sources can be enabled for the news profile with `ENABLE_TELETHON_SOURCES=true`.
 
-```bash
-python -m app.main summary
-```
+External sites can rate-limit, change markup or become unavailable. One source failure does not invalidate items fetched from other sources. Each completed scan logs per-source fetched counts, duration and failures; source-health snapshots are written next to the selected database under `data/monitoring/`.
 
-## Source Pipeline
-
-Every source adapter exposes:
-
-```python
-fetch_items() -> list[RawItem]
-```
-
-The current adapters are:
-
-- `TSN Glamur`
-- `UNIAN Lite Stars`
-- `Oboz Show`
-- `Lux FM Stars`
-- `Viva Stars`
-- `Concert.ua Concerts`
-- `Karabas Concerts`
-- `Kontramarka Concerts`
-- `TicketsBox Events`
-- `ICTV Fakty Entertainment`
-- `Novyny LIVE Showbiz`
-- `RBC Ukraine Lite`
-- `Clutch Showbiz`
-- `Glavred Stars`
-- `1plus1 Star Life`
-- `1plus1 Show`
-- `Tabloid Pravda`
-- `NV Life Celebrities`
-- `Insider UA`
-- `UKR.NET Show Business`
-- `Novyny LIVE Stars`
-- `Zirky Showbiz`
-- `Odna Hvylyna Showbiz`
-
-RSS support is implemented in `app/sources/rss_source.py`. Selector-based HTML support is implemented in `app/sources/html_source.py`. Ticket marketplaces use `app/sources/ticket_source.py`, which scans event-like links and marks matched items as `concerts`.
-
-Site-specific files only define the base URL and selectors, so parser changes stay isolated.
-
-Future social source stubs live in `app/sources/social_stubs.py` for Instagram, YouTube, and TikTok. They intentionally return no items until a compliant API/export integration is added.
-
-Instagram can be enabled without login scraping by setting `ENABLE_INSTAGRAM=true` and providing either local JSON exports or a provider JSON endpoint. Example export:
-
-```json
-[
-  {
-    "username": "jamalajaaa",
-    "caption": "Новий закулісний момент зі зйомок.",
-    "shortcode": "ABC123",
-    "timestamp": "2026-04-19T13:00:00+00:00"
-  }
-]
-```
-
-Example handle mapping:
-
-```env
-INSTAGRAM_HANDLES_JSON={"Jamala":"jamalajaaa","Tina Karol":"tina_karol"}
-```
-
-If one source fails, it logs a warning and the rest of the pipeline continues.
-
-Sources include scoring fields:
-
-- `priority`: scan order and monetization importance
-- `credibility_score`: editorial trust level
-- `entertainment_bias_score`: how focused the source is on showbiz content
-
-## Relevance And Categories
-
-The relevance engine checks the title, snippet, and body against active tracked entities and aliases. It assigns:
-
-- matched celebrities
-- main celebrity
-- category
-- relevance score from 0 to 100
-
-Categories include:
-
-- `scandal`
-- `relationships`
-- `money`
-- `concerts`
-- `lifestyle`
-- `interviews`
-- `social`
-- `releases`
-- `charity`
-- `tv`
-- `other`
-
-Only items above `RELEVANCE_THRESHOLD` are eligible for publishing.
-
-Each discovered item also stores `primary_entity`, `relevance_score`, `relevance_explanation`, `is_primary_story`, and `duplicate_group_id` for review, analytics, and future dashboard workflows.
-
-## Tracked Artists
-
-The default tracked list includes Jerry Heil, alyona alyona, DOROFEEVA, Tina Karol, Anna Trincher, KOLA, FIЇNKA, Olya Polyakova, Zlata Ognevich, MAMARIKA, YAKTAK, Artem Pivovarov, MÉLOVIN, SKOFKA, Kalush Orchestra, Okean Elzy, Klavdia Petrivna, MONATIK, Max Barskih, NK, Ivan NAVI, Wellboy, Parfeniuk, SadSvit, DOVI, Iryna Bilyk, Verka Serduchka, Sofia Rotaru, The Hardkiss, Antytila, and KAZKA.
-
-Aliases cover Ukrainian, Russian, and Latin transliteration variants where practical.
-
-## Duplicate Detection
-
-There are two levels:
-
-1. Exact duplicate detection by canonical URL and stable fingerprint.
-2. Near-duplicate detection by normalized title similarity with RapidFuzz.
-
-The fingerprint is derived from source, normalized title, and canonical URL. The fuzzy threshold is controlled by `FUZZY_DUP_THRESHOLD`.
+Sources should be used in accordance with their terms and applicable laws. Social integrations are opt-in and require a compliant provider feed or exported data; the project does not scrape private accounts or bypass login controls.
 
 ## Telegram Publishing
 
-The publisher supports:
+Posts are written in Ukrainian. TOPNEWS uses its general-news format with a bold headline, a factual and compact context line when the source provides one, the linked TOPNEWS UA footer, and a source link. If no useful context is available, the formatter avoids generic filler. The entertainment profile uses its own short, emotion-forward format; political-news formatting does not leak into that profile.
 
-- dry-run mode
-- preview mode
-- admin review mode
-- auto-publish mode
-- ad-slot insertion after every configured number of organic posts
-- HTML-safe Telegram formatting
-- source attribution
-- inline "Більше в джерелі" button
-- image-aware publishing: when a source provides an article/card image URL, Telegram sends a photo with the post as caption and falls back to text otherwise
-- message length guardrails
+Formatting escapes source-controlled HTML values. When an article/card image is available, the bot publishes it with the post; if Telegram cannot fetch the image, delivery falls back to a text post. Exact URL/fingerprint checks and fuzzy title matching prevent repeated stories from entering the queue.
 
-Default Telegram template:
+## Production: GitHub Actions + Supabase
 
-```text
-🔥 {hook}
+The production workflow is [`.github/workflows/cron.yml`](.github/workflows/cron.yml). It runs two independent jobs every five minutes and supports manual dispatch:
 
-{text body}
+1. Initialize that profile's PostgreSQL schema and seed defaults.
+2. Publish at most one oldest queued item.
+3. Fetch enabled sources and append eligible new stories to that profile's queue.
 
-Джерело: {source}
-Читати: {url}
+Create two separate Supabase PostgreSQL projects (or equivalent databases) so profile state and queues remain isolated. Store connection URLs as GitHub Actions repository secrets:
 
-#artist #category
-```
+- `DATABASE_URL_STARS`
+- `SUPABASE_NEWS_DATABASE_URL`
 
-When `AUTO_PUBLISH=false`, drafts are sent to `TELEGRAM_ADMIN_CHAT_ID` if configured. When `AUTO_PUBLISH=true`, posts go to `TELEGRAM_CHANNEL_ID`.
+Create the GitHub Actions environment named `ua stars` and add `TELEGRAM_BOT_TOKEN` there. The workflow directs the posts to `@uastarsnews` and `@topnewsuaUKR`; the bot must have posting rights in both channels. The Supabase Data API is not needed for this worker; database access uses PostgreSQL.
 
-## AI Rewriting
+To verify the setup, open **Actions → Telegram news bot → Run workflow**. Inspect both job logs for successful database initialization, queue handling and `source_breakdown` output. Partial source failures are visible in logs and monitoring; they should be distinguished from database, Telegram or whole-job failures.
 
-Two modes are supported:
+This is a low-cost scheduled system, not an always-on service-level guarantee. GitHub may delay scheduled events, especially for public repositories during periods of high load. Each successful run processes one queued post per profile, so a backlog drains over subsequent runs while new discoveries are appended behind older items. GitHub Actions schedules have a minimum interval and should not be treated as real-time news delivery.
 
-- OpenAI mode with `ENABLE_OPENAI=true` and `OPENAI_API_KEY`.
-- Fallback template rewrite with no external AI dependency.
+## Monitoring And Troubleshooting
 
-Editorial rules:
+- **See profile totals:** `python -m app.main summary` (add `--env-file .env.news` for TOPNEWS).
+- **Inspect source fetches:** review workflow logs for `source_scan_completed`, `source_fetch_failed`, and `article_metadata_fetch_failed`.
+- **Inspect recent health:** run `python -m app.main source-health` (add `--env-file .env.news` for TOPNEWS). Per-source counts, duration and failures are stored in the profile database. Local JSON snapshots under `data/monitoring/` are convenient exports, not the durable record.
+- **No Telegram post:** check `AUTO_PUBLISH`, `DRY_RUN`, the target channel, token validity, bot channel permissions and whether the queue contains READY items.
+- **Many source errors:** check HTTP status, site markup changes, rate limits and `HTTP_TIMEOUT_SECONDS`; optionally lower `SOURCE_FETCH_CONCURRENCY` to reduce load.
+- **Stale story rejected:** verify the source publication date and `MAX_ITEM_AGE_HOURS`; concerts are intentionally treated as future events rather than ordinary news.
+- **Queue is growing:** inspect posting cadence and backlog size. A 5-minute scheduler is paced for steady publishing; do not drop READY items to hide backlog.
 
-- preserve facts
-- do not fabricate claims or quotes
-- label uncertainty softly
-- avoid defamatory wording
-- attribute the source
-- keep the tone punchy but safe
+## Development And Tests
 
-## Adding A New Source
-
-For a selector-based page, add a file under `app/sources/`:
-
-```python
-from app.sources.base import SourceConfig
-from app.sources.html_source import HTMLSource
-
-def make_source(timeout: int, user_agent: str) -> HTMLSource:
-    return HTMLSource(
-        SourceConfig(
-            name="New Source",
-            base_url="https://example.com/stars",
-            selectors={
-                "article": "article, .news-card",
-                "title": "a, h2, h3",
-                "link": "a",
-                "snippet": "p, .excerpt",
-            },
-        ),
-        timeout=timeout,
-        user_agent=user_agent,
-    )
-```
-
-Then insert it into the `sources` table and add the factory mapping in `SourceRunner._build_sources()`.
-
-## Adding A Tracked Artist
-
-Use SQLite or add to `DEFAULT_TRACKED_ENTITIES` in `app/constants.py`.
-
-Database fields:
-
-- `name`
-- `entity_type`
-- `aliases_json`
-- `is_active`
-
-Example alias list:
-
-```json
-["Tina Karol", "Тіна Кароль", "Тина Кароль"]
-```
-
-## Running On A VPS
-
-Install Python 3.12, clone or copy the project, configure `.env`, then run it under systemd.
-
-Example service:
-
-```ini
-[Unit]
-Description=UA Stars Money Bot
-After=network.target
-
-[Service]
-WorkingDirectory=/opt/ua-stars-money-bot
-ExecStart=/opt/ua-stars-money-bot/.venv/bin/python -m app.main run
-Restart=always
-RestartSec=10
-Environment=PYTHONUNBUFFERED=1
-
-[Install]
-WantedBy=multi-user.target
-```
-
-## Running On Local Cron (macOS/Linux)
-
-Use this mode when you keep the bot on your own host and want periodic one-shot scans.
-
-1) Ensure virtualenv and env files exist (`.env` for stars, optional `.env.news` for news):
+Install dependencies and run the offline suite:
 
 ```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+PYTHONPATH="$PWD" python -m pytest -q
+python -m compileall -q app tests
 ```
 
-2) Install cron entries:
+Tests use temporary databases and mocked source/Telegram responses. They do not publish messages or require production credentials. GitHub Actions runs the suite and bytecode compilation on pushes and pull requests. Keep source parsers resilient to missing fields and test representative HTML/feed fixtures when adding an adapter.
 
-```bash
-chmod +x scripts/cron_run_profile.sh scripts/install_cron.sh
-scripts/install_cron.sh
-```
+### Adding A Source
 
-3) Schedule installed by default:
+1. Add a focused adapter or `SourceConfig` under `app/sources/`.
+2. Register the factory in `SourceRunner._build_sources()` and seed the source with the correct profile group in `app/constants.py`.
+3. Keep selectors narrow, set a sensible item limit, and avoid article-page fan-out. Use `metadata_fetch_limit` only when listing/feed metadata is insufficient.
+4. Add offline parser tests and run the full suite.
 
-- stars profile: every `15` minutes
-- news profile: every `15` minutes with `+7` minute offset (to avoid overlap)
+## Security And Operations
 
-4) Verify:
-
-```bash
-crontab -l
-tail -f logs/cron-stars.log
-tail -f logs/cron-news.log
-```
-
-`scripts/cron_run_profile.sh` uses a per-profile lock directory in `data/locks/` so overlapping cron ticks skip safely instead of running twice in parallel.
-
-## Running On Vercel Cron (Every 15 Minutes)
-
-Use this mode for serverless scheduling and persistent cloud state.
-
-1) Create a Supabase project (free/cheap tier with web dashboard) and copy the Postgres connection string.
-
-2) Open Supabase SQL Editor and run `sql/schema_postgres.sql` once to bootstrap tables.
-
-Quick local alternative (same result, from terminal):
-
-```bash
-export DATABASE_URL='postgresql://...'
-chmod +x scripts/bootstrap_supabase.sh
-scripts/bootstrap_supabase.sh
-```
-
-This applies `sql/schema_postgres.sql` through `psql` and then runs `init-db` so default sources/entities are present for both profiles (`stars`, and `news` if `.env.news` exists).
-
-3) In Vercel project environment variables, set:
-
-- `DATABASE_URL` to the Supabase Postgres connection string
-- `CRON_SECRET` to a long random value
-- Telegram/OpenAI variables you already use (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_ID`, etc.)
-- strongly recommended for serverless: `DELAYED_PUBLISH_SECONDS=0`, `MAX_PUBLISH_PER_RUN=1` (or `2`)
-
-4) Deploy with `vercel.json` included. The schedule/runtime are:
-
-- `*/15 * * * *` on path `/api/cron`
-- Python runtime pinned to `python3.12`
-- function `maxDuration` set to `60` seconds
-
-5) Vercel will call the serverless function in `api/cron.py`, which runs one `scan-once` cycle and writes state to Postgres.
-
-6) Manual verification after deploy:
-
-```bash
-curl -i \
-  -H "Authorization: Bearer <CRON_SECRET>" \
-  https://<your-vercel-domain>/api/cron
-```
-
-Expected result:
-
-- HTTP `200`
-- JSON payload with `ok=true` and run counters (`scanned_sources`, `discovered_count`, `published_count`, `duration_ms`)
-
-7) In Vercel logs confirm one scheduled run appears within the next 15 minutes.
-
-Local smoke test (without Vercel runtime):
-
-```bash
-python -m app.main scan-once
-```
-
-Production notes:
-
-- Keep `MAX_PUBLISH_PER_RUN` conservative to keep each publish wave short on serverless.
-- If you keep `DELAYED_PUBLISH_SECONDS` high, a single run may approach Vercel timeout limits.
-- Dedup uniqueness in the DB helps protect against occasional cron retries.
-
-## Free GitHub Actions Deployment
-
-The recommended $0 setup for this project uses the public GitHub repository for scheduled jobs and two free Supabase Postgres projects for durable queues. Separate databases keep the stars and general-news profiles isolated. GitHub-hosted Actions minutes are free for public repositories; Supabase Free projects can pause after a week of low activity, so this bot's scheduled database traffic should keep them active. GitHub may delay scheduled events, and this is a low-cost scheduled service rather than an always-on worker.
-
-Create two Supabase Free projects, one for stars and one for news. In each project's SQL Editor, run `sql/schema_postgres.sql`. Add `TELEGRAM_BOT_TOKEN` to the GitHub Environment named `ua stars`. Add these repository secrets in Settings > Secrets and variables > Actions:
-
-- `DATABASE_URL_STARS` (stars project's Postgres connection string)
-- `SUPABASE_NEWS_DATABASE_URL` (news project's Postgres connection string)
-
-The workflow targets `@uastarsnews` and `@topnewsuaUKR` directly; admin-chat secrets are not needed while auto-publishing is enabled.
-
-The workflow initializes each database, publishes at most the oldest queued post, then scans and appends newly found stories. It runs every five minutes, with a separate concurrency group per channel. This keeps the queue durable and FIFO while allowing the two profiles to run independently. The source scan may take several minutes; scheduled GitHub events can be delayed during high load. Open Actions and run `Telegram news bot` once with `workflow_dispatch` after adding secrets to initialize and verify both channels.
-
-OpenAI rewriting is disabled in this free configuration to avoid API charges. The existing deterministic Ukrainian formatter is used instead. The workflow never prints secret values; Telegram tokens and database URLs must only be stored as GitHub Actions secrets.
-
-## Analytics
-
-`python -m app.main summary` answers:
-
-- total discovered
-- total relevant
-- total published
-- top 10 celebrities by published mention count
-- top categories
-- top sources
-- posts per day
-- most used posting hours
-
-The schema is ready for future Telegram engagement metrics:
-
-- views
-- forwards
-- reactions
-- sponsored post type
-- ad slots sold
-- affiliate clicks
-
-## Monetization Roadmap
-
-Near-term:
-
-- grow a focused Telegram channel around Ukrainian star news
-- measure which artists and categories generate the most publishable content
-- insert direct ad slots after every N posts
-- sell sponsored placements
-
-Next:
-
-- add affiliate ticket links for concerts and tours
-- extract article images and create richer Telegram posts
-- redirect selected stories to SEO pages
-- track Telegram views, forwards, and reactions
-- add sponsor inventory and simple CRM tables
-- support additional language variants only when a separate channel needs them
-- add an admin dashboard for approvals and performance
-
-## Tests
-
-```bash
-pytest
-```
-
-Current tests cover relevance matching, duplicate detection, and Telegram formatting.
+- Use GitHub Secrets/Environments for Telegram and PostgreSQL credentials; never paste secret values into logs or commits.
+- Keep database projects separate between profiles and restrict database permissions to the worker's needs.
+- Pin production dependencies in `requirements.txt` and review upgrades with tests.
+- The workflow uses a per-profile GitHub concurrency group to avoid overlapping scheduled jobs for the same queue.
+- Review external source failures and editorial output regularly; automated relevance and deduplication reduce noise but do not replace editorial oversight.

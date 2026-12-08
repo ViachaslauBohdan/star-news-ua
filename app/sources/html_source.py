@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.models import RawItem
 from app.sources.base import BaseSource
+from app.utils.dates import parse_date
 from app.utils.text import compact_whitespace
 
 
@@ -16,17 +17,19 @@ class HTMLSource(BaseSource):
         snippet_selector = selectors.get("snippet", "p")
         soup = self.soup()
         items: list[RawItem] = []
+        metadata_limit = self._metadata_fetch_limit()
         for node in soup.select(article_selector)[: self.config.extra.get("limit", 30)]:
             title = self.extract_text(node, title_selector)
             url = self.extract_href(node, link_selector)
             snippet = self.extract_text(node, snippet_selector)
             image_url = self.extract_image_url(node)
-            published_at = None
-            if self.config.extra.get("fetch_article_metadata", True):
+            time_node = node.select_one("time[datetime]")
+            published_at = parse_date(time_node.get("datetime")) if time_node else None
+            if self.config.extra.get("fetch_article_metadata", True) and len(items) < metadata_limit:
                 metadata = self.extract_page_metadata(url)
                 snippet = snippet or metadata.get("description") or ""
                 image_url = image_url or metadata.get("image_url") or ""
-                published_at = metadata.get("published_at")
+                published_at = published_at or metadata.get("published_at")
             if title and url:
                 items.append(
                     RawItem(
@@ -46,6 +49,7 @@ class HTMLSource(BaseSource):
     def _fallback_link_items(self, soup) -> list[RawItem]:
         items: list[RawItem] = []
         seen: set[str] = set()
+        metadata_limit = self._metadata_fetch_limit()
         for anchor in soup.select("a[href]")[:300]:
             title = compact_whitespace(anchor.get_text(" ", strip=True))
             url = self.extract_href(anchor, None)
@@ -53,12 +57,14 @@ class HTMLSource(BaseSource):
                 continue
             seen.add(url)
             image_url = ""
-            published_at = None
-            if self.config.extra.get("fetch_article_metadata", True):
+            card = anchor.find_parent(["article", "li"]) or anchor.parent
+            time_node = card.select_one("time[datetime]") if card else None
+            published_at = parse_date(time_node.get("datetime")) if time_node else None
+            if self.config.extra.get("fetch_article_metadata", True) and len(items) < metadata_limit:
                 metadata = self.extract_page_metadata(url)
                 snippet = metadata.get("description") or ""
                 image_url = metadata.get("image_url") or ""
-                published_at = metadata.get("published_at")
+                published_at = published_at or metadata.get("published_at")
             items.append(
                 RawItem(
                     source_name=self.config.name,
@@ -73,6 +79,9 @@ class HTMLSource(BaseSource):
             if len(items) >= self.config.extra.get("limit", 30):
                 break
         return items
+
+    def _metadata_fetch_limit(self) -> int:
+        return max(0, int(self.config.extra.get("metadata_fetch_limit", 1)))
 
     def _looks_like_story_link(self, title: str, url: str) -> bool:
         if len(title) < 24 or len(title.split()) < 4:

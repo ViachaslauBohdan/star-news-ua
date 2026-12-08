@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +58,8 @@ class SourceDiagnostics:
     queued: int = 0
     retry: int = 0
     published: int = 0
+    metadata_fetch_failures: int = 0
+    duration_ms: int = 0
     fetch_error: str = ""
 
     def as_dict(self) -> dict[str, int | str]:
@@ -69,6 +72,8 @@ class SourceDiagnostics:
             "queued": self.queued,
             "retry": self.retry,
             "published": self.published,
+            "metadata_fetch_failures": self.metadata_fetch_failures,
+            "duration_ms": self.duration_ms,
         }
         if self.fetch_error:
             data["fetch_error"] = self.fetch_error
@@ -84,6 +89,13 @@ class RunStats:
     error_count: int = 0
     notes: list[str] | None = None
     source_breakdown: dict[str, SourceDiagnostics] | None = None
+
+    @property
+    def source_failure_count(self) -> int:
+        return sum(
+            bool(source.fetch_error) + source.metadata_fetch_failures
+            for source in (self.source_breakdown or {}).values()
+        )
 
     def note(self, value: str) -> None:
         if self.notes is None:
@@ -119,11 +131,9 @@ class SourceRunner:
         )
         self.publisher = Publisher(settings, db)
         self._last_published_at: datetime | None = None
-        self._last_published_source: str | None = None
 
     def _effective_publish_delay_seconds(self) -> int:
-        delay = self.settings.delayed_publish_seconds
-        return max(delay, 660)
+        return self.settings.delayed_publish_seconds
 
     async def run_once(self, *, publish_queue: bool = True) -> RunStats:
         run_id = self.db.create_run()
@@ -142,11 +152,13 @@ class SourceRunner:
             stats.scanned_sources = len(sources)
             if publish_queue:
                 await self._publish_ready_queue(stats)
-            for source in sources:
+            source_results = await self._fetch_sources(sources)
+            for source, raw_items, fetch_error, metadata_failures, duration_ms in source_results:
                 source_stats = stats.source(source.config.name)
-                raw_items = source.safe_fetch()
-                if getattr(source, "last_fetch_error", ""):
-                    source_stats.fetch_error = source.last_fetch_error
+                source_stats.fetch_error = fetch_error
+                source_stats.metadata_fetch_failures = metadata_failures
+                source_stats.duration_ms = duration_ms
+                stats.error_count += int(bool(fetch_error)) + metadata_failures
                 source_stats.fetched += len(raw_items)
                 stats.discovered_count += len(raw_items)
                 log.info(
@@ -154,6 +166,8 @@ class SourceRunner:
                     source=source.config.name,
                     fetched=len(raw_items),
                     fetch_error=source_stats.fetch_error or None,
+                    metadata_fetch_failures=metadata_failures,
+                    duration_ms=duration_ms,
                 )
                 for raw in raw_items:
                     await self._handle_item(raw, relevance, stats)
@@ -165,6 +179,7 @@ class SourceRunner:
             log.exception("run_failed", error=str(exc))
         finally:
             self._write_source_monitoring(stats)
+            self.db.record_source_health(run_id, self._source_health_records(stats))
             log.info("source_breakdown", sources=stats.source_breakdown_dict())
             self.db.finish_run(
                 run_id=run_id,
@@ -176,6 +191,54 @@ class SourceRunner:
                 notes="; ".join(stats.notes or []),
             )
         return stats
+
+    def _source_health_records(self, stats: RunStats) -> list[dict[str, int | str]]:
+        records = []
+        for source_name, data in (stats.source_breakdown or {}).items():
+            if data.fetch_error:
+                status = "failed_fetch"
+            elif data.metadata_fetch_failures:
+                status = "partial_failure"
+            elif data.fetched == 0:
+                status = "no_items"
+            else:
+                status = "ok"
+            records.append(
+                {
+                    "source_name": source_name,
+                    "status": status,
+                    "fetched": data.fetched,
+                    "relevant": data.relevant,
+                    "irrelevant": data.irrelevant,
+                    "too_old": data.too_old,
+                    "duplicate": data.duplicate,
+                    "queued": data.queued,
+                    "retry": data.retry,
+                    "published": data.published,
+                    "fetch_error": data.fetch_error,
+                    "metadata_fetch_failures": data.metadata_fetch_failures,
+                    "duration_ms": data.duration_ms,
+                }
+            )
+        return records
+
+    async def _fetch_sources(self, sources):
+        """Fetch independently in parallel, then process in configured source order."""
+        semaphore = asyncio.Semaphore(self.settings.source_fetch_concurrency)
+
+        async def fetch(source):
+            async with semaphore:
+                started = time.monotonic()
+                items = await asyncio.to_thread(source.safe_fetch)
+                return (
+                    source,
+                    items,
+                    getattr(source, "last_fetch_error", ""),
+                    getattr(source, "metadata_fetch_failures", 0),
+                    round((time.monotonic() - started) * 1000),
+                )
+
+        return await asyncio.gather(*(fetch(source) for source in sources))
 
     async def publish_ready_once(self) -> int:
         stats = RunStats()
@@ -249,38 +312,13 @@ class SourceRunner:
             candidates = self.db.ready_items_for_publish(limit=max(wave_size * 20, 100))
             if not candidates:
                 break
-            selected = self._fair_ready_items(candidates, min(len(candidates), wave_size))
+            selected = candidates[:wave_size]
             for item_id, item in selected:
                 stats.note(f"publishing_queued:{item.source_name}:{item.url}")
                 await self._rewrite_and_publish(item_id, item, stats)
                 attempted += 1
             if single_pass:
                 break
-
-    def _fair_ready_items(self, candidates, limit: int):
-        by_source: dict[str, list] = {}
-        source_order: list[str] = []
-        for item_id, item in candidates:
-            if item.source_name not in by_source:
-                by_source[item.source_name] = []
-                source_order.append(item.source_name)
-            by_source[item.source_name].append((item_id, item))
-
-        last_source = getattr(self, "_last_published_source", None)
-        if last_source and last_source in source_order:
-            pivot = source_order.index(last_source)
-            source_order = source_order[pivot + 1 :] + source_order[: pivot + 1]
-
-        selected = []
-        while len(selected) < limit and any(by_source.values()):
-            for source_name in source_order:
-                items = by_source[source_name]
-                if not items:
-                    continue
-                selected.append(items.pop(0))
-                if len(selected) >= limit:
-                    break
-        return selected
 
     def _write_source_monitoring(self, stats: RunStats) -> None:
         if not stats.source_breakdown:
@@ -306,16 +344,22 @@ class SourceRunner:
                 rejected_reasons["duplicate"] = data.duplicate
             if data.fetch_error:
                 rejected_reasons["fetch_error"] = 1
+            if data.metadata_fetch_failures:
+                rejected_reasons["metadata_fetch_failed"] = data.metadata_fetch_failures
 
             status = "ok"
             if data.fetch_error:
                 status = "failed_fetch"
+            elif data.metadata_fetch_failures:
+                status = "partial_failure"
             elif data.fetched == 0:
                 status = "no_items"
 
             primary_failure_reason = ""
             if data.fetch_error:
                 primary_failure_reason = data.fetch_error
+            elif data.metadata_fetch_failures:
+                primary_failure_reason = "article_metadata_fetch_failed"
             elif total_rejections > 0 and data.relevant == 0:
                 if data.too_old:
                     primary_failure_reason = "all_items_too_old"
@@ -334,6 +378,7 @@ class SourceRunner:
                     "published": data.published,
                     "queued": data.queued,
                     "retry": data.retry,
+                    "duration_ms": data.duration_ms,
                     "rejected_reasons": rejected_reasons,
                 }
             )
@@ -349,6 +394,8 @@ class SourceRunner:
                 "relevant": sum(item["relevant"] for item in platforms),
                 "published": sum(item["published"] for item in platforms),
                 "queued": sum(item["queued"] for item in platforms),
+                "fetch_failures": sum(item["status"] == "failed_fetch" for item in platforms),
+                "metadata_fetch_failures": sum(item["rejected_reasons"].get("metadata_fetch_failed", 0) for item in platforms),
             },
             "platforms": platforms,
         }
@@ -374,7 +421,6 @@ class SourceRunner:
             stats.published_count += 1
             stats.source(normalized.source_name).published += 1
             self._last_published_at = datetime.now(UTC)
-            self._last_published_source = normalized.source_name
 
     def _build_sources(self):
         configured = {row["name"]: row for row in self.db.get_enabled_sources()}

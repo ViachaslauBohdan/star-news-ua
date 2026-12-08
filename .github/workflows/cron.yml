@@ -34,6 +34,7 @@ jobs:
       MAX_ITEM_AGE_HOURS: "24"
       RELEVANCE_THRESHOLD: "60"
       FUZZY_DUP_THRESHOLD: "88"
+      SOURCE_FETCH_CONCURRENCY: "4"
       LOG_LEVEL: INFO
     steps:
       - name: Checkout
@@ -82,6 +83,7 @@ jobs:
       MAX_ITEM_AGE_HOURS: "6"
       RELEVANCE_THRESHOLD: "60"
       FUZZY_DUP_THRESHOLD: "90"
+      SOURCE_FETCH_CONCURRENCY: "4"
       LOG_LEVEL: INFO
     steps:
       - name: Checkout

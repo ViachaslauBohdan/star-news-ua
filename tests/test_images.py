@@ -26,6 +26,56 @@ def test_html_source_extracts_card_image() -> None:
     assert source.extract_image_url(node) == "https://example.com/photo.webp"
 
 
+def test_html_listing_fetches_only_limited_article_metadata(monkeypatch) -> None:
+    source = HTMLSource(
+        SourceConfig(
+            name="Test",
+            base_url="https://example.com",
+            selectors={"article": "article", "title": "a", "link": "a", "snippet": "p"},
+            extra={"limit": 4, "metadata_fetch_limit": 1},
+        )
+    )
+    source.soup = lambda: source.soup_from_html(
+        "".join(
+            f'<article><a href="/story-{index}">Заголовок новини {index}</a><p>Анонс {index}</p></article>'
+            for index in range(4)
+        )
+    )
+    fetched_urls = []
+
+    def metadata(url):
+        fetched_urls.append(url)
+        return {"description": "Опис", "image_url": "", "published_at": None}
+
+    monkeypatch.setattr(source, "extract_page_metadata", metadata)
+
+    items = source.fetch_items()
+
+    assert len(items) == 4
+    assert fetched_urls == ["https://example.com/story-0"]
+
+
+def test_html_listing_extracts_published_time_without_article_request(monkeypatch) -> None:
+    source = HTMLSource(
+        SourceConfig(
+            name="Test",
+            base_url="https://example.com",
+            selectors={"article": "article", "title": "a", "link": "a", "snippet": "p"},
+            extra={"metadata_fetch_limit": 0},
+        )
+    )
+    source.soup = lambda: source.soup_from_html(
+        '<article><a href="/story">Заголовок новини про подію</a>'
+        '<time datetime="2026-04-22T11:30:00+03:00"></time></article>'
+    )
+    monkeypatch.setattr(source, "extract_page_metadata", lambda _url: (_ for _ in ()).throw(AssertionError()))
+
+    items = source.fetch_items()
+
+    assert items[0].published_at is not None
+    assert items[0].published_at.isoformat() == "2026-04-22T11:30:00+03:00"
+
+
 def test_html_source_extracts_article_meta_image() -> None:
     source = HTMLSource(SourceConfig(name="Test", base_url="https://example.com", selectors={}))
     soup = source.soup_from_html(

@@ -35,6 +35,7 @@ class BaseSource(ABC):
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": user_agent})
         self.last_fetch_error = ""
+        self.metadata_fetch_failures = 0
 
     @abstractmethod
     def fetch_items(self) -> list[RawItem]:
@@ -175,6 +176,7 @@ class BaseSource(ABC):
         try:
             soup = self.soup(url)
         except Exception as exc:
+            self.metadata_fetch_failures += 1
             log.warning("article_metadata_fetch_failed", source=self.config.name, url=url, error=str(exc))
             return {}
         published_at = self.extract_meta_published_at(soup)
@@ -193,6 +195,7 @@ class BaseSource(ABC):
 
     def safe_fetch(self) -> list[RawItem]:
         self.last_fetch_error = ""
+        self.metadata_fetch_failures = 0
         try:
             return self.fetch_items()
         except Exception as exc:

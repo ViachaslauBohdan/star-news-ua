@@ -18,10 +18,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--env-file", default=None, help="Optional env overlay, for example .env.news")
     parser.add_argument(
         "command",
-        choices=["init-db", "scan-once", "scan-only", "publish-one", "run", "summary"],
+        choices=["init-db", "scan-once", "scan-only", "publish-one", "run", "summary", "source-health"],
         nargs="?",
         default="scan-once",
     )
+    parser.add_argument("--limit", type=int, default=50, help="Maximum health rows to print")
     return parser
 
 
@@ -62,6 +63,9 @@ async def async_main() -> None:
     if args.command == "summary":
         print(json.dumps(AnalyticsService(db).summary(), ensure_ascii=False, indent=2))
         return
+    if args.command == "source-health":
+        print(json.dumps(db.recent_source_health(args.limit), ensure_ascii=False, indent=2))
+        return
     if args.command == "run":
         acquired, lock_file, lock_path = _acquire_run_lock(settings)
         if not acquired:
@@ -90,6 +94,7 @@ async def async_main() -> None:
                 "relevant_count": stats.relevant_count,
                 "published_count": stats.published_count,
                 "error_count": stats.error_count,
+                "source_failure_count": stats.source_failure_count,
                 "notes": stats.notes or [],
                 "source_breakdown": stats.source_breakdown_dict(),
             },
