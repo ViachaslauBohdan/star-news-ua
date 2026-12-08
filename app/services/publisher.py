@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from app.config import Settings
 from app.db import Database
 from app.models import ItemStatus, NormalizedItem, RewriteResult, TelegramPublishResult
@@ -59,8 +61,20 @@ class Publisher:
         )
         self.db.mark_item_status(item_id, ItemStatus.PUBLISHED if self.settings.auto_publish else ItemStatus.NEEDS_REVIEW)
         await self._maybe_publish_ad_slot(target_chat)
-        await self.monetization.maybe_publish_cross_promo()
+        await self._maybe_publish_cross_promo()
         return result
+
+    async def _maybe_publish_cross_promo(self) -> None:
+        cadence = self.settings.cross_promo_every_n_posts
+        if cadence <= 0 or not self.settings.sister_channel_handle:
+            return
+        organic_count = self.db.published_post_count("organic")
+        if organic_count == 0 or organic_count % cadence != 0:
+            return
+        # Never fire a cross-promo in the exact same second as the organic post above it.
+        if not self.settings.dry_run:
+            await asyncio.sleep(30)
+        await self.monetization.maybe_publish_cross_promo()
 
     def _image_url(self, item: NormalizedItem, rewrite: RewriteResult | None = None) -> str | None:
         _ = rewrite  # image_query may be used when a resolver maps query → URL

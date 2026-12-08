@@ -1355,6 +1355,20 @@ class Database:
                     (telegram_message_id, telegram_chat_id, published_text, utc_now_iso()),
                 )
 
+    def last_published_post_at(self) -> datetime | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT MAX(published_at) AS last_at FROM published_posts").fetchone()
+        raw = row["last_at"] if row else None
+        if not raw:
+            return None
+        if isinstance(raw, datetime):
+            return raw if raw.tzinfo else raw.replace(tzinfo=UTC)
+        try:
+            parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        except ValueError:
+            return None
+
     def published_post_count(self, post_type: str | None = "organic") -> int:
         with self.connect() as conn:
             if post_type is None:

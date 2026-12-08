@@ -23,20 +23,33 @@ Each profile has its own durable PostgreSQL database and publication queue. The 
 
 ## System Design
 
-```text
-RSS / HTML sources
-        |
-        v
-Bounded concurrent fetch --> source diagnostics
-        |
-        v
-Normalize --> freshness --> relevance --> deduplicate
-        |
-        v
-Profile-specific PostgreSQL READY queue
-        |
-        v
-Publish oldest eligible item --> Telegram channel
+```mermaid
+flowchart TB
+    scheduler[GitHub Actions<br/>every 5 minutes]
+    code[Shared Python codebase]
+    scheduler --> stars_job
+    scheduler --> news_job
+    stars_job[UA Stars job<br/>APP_PROFILE=stars]
+    news_job[TOPNEWS UA job<br/>APP_PROFILE=news]
+    stars_job --> code
+    news_job --> code
+
+    code --> stars_sources[Stars sources<br/>RSS / HTML / events]
+    code --> news_sources[News sources<br/>RSS / HTML / optional broadcasters]
+    stars_sources --> stars_pipeline
+    news_sources --> news_pipeline
+
+    stars_pipeline[Fetch concurrently<br/>normalize · freshness · relevance · deduplicate]
+    news_pipeline[Fetch concurrently<br/>normalize · freshness · relevance · deduplicate]
+    stars_pipeline --> stars_queue[(Stars PostgreSQL<br/>READY queue)]
+    news_pipeline --> news_queue[(TOPNEWS PostgreSQL<br/>READY queue)]
+    stars_queue --> stars_publish[Publish oldest READY item]
+    news_queue --> news_publish[Publish oldest READY item]
+    stars_publish --> stars_channel[@uastarsnews]
+    news_publish --> news_channel[@topnewsuaUKR]
+
+    stars_pipeline -. per-source results .-> diagnostics[Source health diagnostics]
+    news_pipeline -. per-source results .-> diagnostics
 ```
 
 The two scheduled jobs share application code but not state. `stars` writes to the stars database; `news` writes to the TOPNEWS database. A profile's scheduled run first publishes one previously queued item, then scans and appends newer discoveries. A backlog is not discarded when a run ends: later runs continue from the oldest remaining item. Queue ordering is insertion order, so newer discoveries cannot jump ahead of older READY items.

@@ -555,6 +555,8 @@ class SourceRunner:
         if quiet_now:
             stats.note("quiet_hours_active")
 
+        last_channel_post_at = self._last_published_at or self.db.last_published_post_at()
+
         self.db.deduplicate_ready_queue()
         recent_pub = self.db.recent_published_items(limit=200)
         published_urls: set[str] = {row["canonical_url"] for row in recent_pub if row.get("canonical_url")}
@@ -573,6 +575,8 @@ class SourceRunner:
             wave_size = max(self.settings.max_publish_per_run or 50, 1)
             if max_items is not None:
                 wave_size = min(wave_size, max_items - attempted)
+            if self.settings.min_post_interval_minutes > 0:
+                wave_size = 1
             candidates = self.db.ready_items_for_publish(limit=max(wave_size * 20, 100))
             if not candidates:
                 break
@@ -600,6 +604,18 @@ class SourceRunner:
                 # Respect paid advertiser top-hold window and Kyiv quiet hours (except emergency alerts).
                 if (top_hold_active or quiet_now) and not is_breaking:
                     continue
+                # Respect pro-channel pacing cooldown between posts (urgent breaking news uses shorter cooldown).
+                cooldown_minutes = (
+                    self.settings.urgent_post_interval_minutes
+                    if is_breaking
+                    else self.settings.min_post_interval_minutes
+                )
+                if cooldown_minutes > 0 and last_channel_post_at is not None:
+                    elapsed_sec = (datetime.now(UTC) - last_channel_post_at.astimezone(UTC)).total_seconds()
+                    required_sec = cooldown_minutes * 60
+                    if elapsed_sec < required_sec:
+                        stats.note(f"cooldown_active:{int(required_sec - elapsed_sec)}s")
+                        continue
                 img_url = self._extract_item_image_url(item.raw_body, item.raw_snippet)
                 is_dup = (
                     (item.canonical_url and (item.canonical_url in published_urls or item.canonical_url in wave_urls))
@@ -628,6 +644,8 @@ class SourceRunner:
             for item_id, item in fresh_candidates:
                 stats.note(f"publishing_queued:{item.source_name}:{item.url}")
                 await self._rewrite_and_publish(item_id, item, stats)
+                if self._last_published_at is not None:
+                    last_channel_post_at = self._last_published_at
                 if item.canonical_url:
                     published_urls.add(item.canonical_url)
                 if item.similarity_key:
