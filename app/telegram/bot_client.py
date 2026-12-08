@@ -1,9 +1,19 @@
 from __future__ import annotations
 
+import html as html_lib
+import re
+
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
+from telegram.error import BadRequest
 
 from app.models import TelegramPublishResult
+
+
+def _plain_text_fallback(html_text: str) -> str:
+    """Strip Telegram HTML for a safe plain-text resend when parse_mode=HTML fails."""
+    no_tags = re.sub(r"<[^>]+>", "", html_text or "")
+    return html_lib.unescape(no_tags).strip() or "(empty message)"
 
 
 class TelegramBotClient:
@@ -35,9 +45,65 @@ class TelegramBotClient:
                     parse_mode=ParseMode.HTML,
                     reply_markup=reply_markup,
                 )
+            except BadRequest as exc:
+                err = str(exc).lower()
+                if "parse" in err or "entity" in err or "caption" in err:
+                    plain_caption = _plain_text_fallback(self._photo_caption(text, source_url))
+                    try:
+                        message = await self._bot.send_photo(
+                            chat_id=chat_id,
+                            photo=image_url,
+                            caption=plain_caption[:1024],
+                            reply_markup=reply_markup,
+                        )
+                    except Exception:
+                        message = await self._bot.send_message(
+                            chat_id=chat_id,
+                            text=_plain_text_fallback(text),
+                            disable_web_page_preview=False,
+                            reply_markup=reply_markup,
+                        )
+                else:
+                    # Some source images are blocked/unreachable by Telegram.
+                    try:
+                        message = await self._bot.send_message(
+                            chat_id=chat_id,
+                            text=text,
+                            parse_mode=ParseMode.HTML,
+                            disable_web_page_preview=False,
+                            reply_markup=reply_markup,
+                        )
+                    except BadRequest as exc2:
+                        err2 = str(exc2).lower()
+                        if "parse" in err2 or "entity" in err2:
+                            message = await self._bot.send_message(
+                                chat_id=chat_id,
+                                text=_plain_text_fallback(text),
+                                disable_web_page_preview=False,
+                                reply_markup=reply_markup,
+                            )
+                        else:
+                            raise
             except Exception:
                 # Some source images are blocked/unreachable by Telegram.
                 # Fall back to a plain text post so one bad media URL does not block the queue.
+                try:
+                    message = await self._bot.send_message(
+                        chat_id=chat_id,
+                        text=text,
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=False,
+                        reply_markup=reply_markup,
+                    )
+                except BadRequest:
+                    message = await self._bot.send_message(
+                        chat_id=chat_id,
+                        text=_plain_text_fallback(text),
+                        disable_web_page_preview=False,
+                        reply_markup=reply_markup,
+                    )
+        else:
+            try:
                 message = await self._bot.send_message(
                     chat_id=chat_id,
                     text=text,
@@ -45,14 +111,17 @@ class TelegramBotClient:
                     disable_web_page_preview=False,
                     reply_markup=reply_markup,
                 )
-        else:
-            message = await self._bot.send_message(
-                chat_id=chat_id,
-                text=text,
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=False,
-                reply_markup=reply_markup,
-            )
+            except BadRequest as exc:
+                err = str(exc).lower()
+                if "parse" in err or "entity" in err:
+                    message = await self._bot.send_message(
+                        chat_id=chat_id,
+                        text=_plain_text_fallback(text),
+                        disable_web_page_preview=False,
+                        reply_markup=reply_markup,
+                    )
+                else:
+                    raise
         return TelegramPublishResult(
             sent=True,
             message_id=message.message_id,

@@ -49,3 +49,31 @@ def test_ready_queue_is_fair_across_sources() -> None:
         "Liga News",
         "RBC Ukraine News",
     ]
+
+
+def test_ready_queue_rotates_after_last_published_source() -> None:
+    from app.models import NormalizedItem
+    from app.services.source_runner import SourceRunner
+
+    def item(source_name: str, index: int) -> NormalizedItem:
+        return NormalizedItem(
+            source_name=source_name,
+            title=f"Новина {source_name} {index}",
+            url=f"https://example.com/{source_name}/{index}",
+            canonical_url=f"https://example.com/{source_name}/{index}",
+            fingerprint=f"{source_name}-{index}",
+            similarity_key=f"{source_name} {index}",
+        )
+
+    runner = object.__new__(SourceRunner)
+    runner._last_published_source = "Ukrainska Pravda News"
+    candidates = [
+        (1, item("Ukrainska Pravda News", 1)),
+        (2, item("Ukrainska Pravda News", 2)),
+        (3, item("Liga News", 1)),
+        (4, item("RBC Ukraine News", 1)),
+    ]
+
+    selected = runner._fair_ready_items(candidates, 1)
+
+    assert selected[0][1].source_name == "Liga News"

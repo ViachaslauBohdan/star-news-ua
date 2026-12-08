@@ -1,5 +1,6 @@
 from app.models import NormalizedItem
 from app.services.formatter import TelegramFormatter
+from app.services.news_format import _reaction_headline
 from app.services.rewrite import RewriteService
 
 
@@ -24,6 +25,18 @@ FORBIDDEN_STAR_PHRASES = (
     "історія привернула увагу до",
     "увага на зовнішності, новому фото",
 )
+
+def test_reaction_headline_keeps_objects_after_prepositions() -> None:
+    title = (
+        "12:51 Фінляндія приєдналася до угоди про Спецтрибунал "
+        "щодо злочину агресії проти України"
+    )
+    headline = _reaction_headline(title)
+    assert "проти України" in headline
+    assert "до угоди" in headline
+    assert "Спецтрибунал" in headline
+    assert not headline.casefold().rstrip(" .").endswith("проти")
+
 
 BANNED_UA_NEWS_PHRASES = (
     "повідомляється",
@@ -131,10 +144,33 @@ def test_ukraine_news_uses_real_supporting_detail_from_article() -> None:
 
     post = render(item)
 
-    assert "Формальна письмова процедура запущена." in post
+    assert "Формальна письмова процедура запущена" in post
     assert "Подія вже змінює порядок денний" not in post
     assert "Джерела." not in post
     assert post.count(title) == 1
+
+
+def test_ukraine_news_drops_rss_read_on_site_boilerplate_before_source_link() -> None:
+    title = "Терен зворушив історією зустрічі з принцом"
+    snippet = (
+        "Короткий зміст події одним реченням без зайвих оцінок. "
+        "Подробиці читайте на сайті."
+    )
+    item = NormalizedItem(
+        source_name="RBC Ukraine Lite",
+        title=title,
+        url="https://www.rbc.ua/rus/entertainment/example",
+        canonical_url="https://www.rbc.ua/rus/entertainment/example",
+        raw_snippet=snippet,
+        matched_entities=[],
+        category="general",
+        fingerprint="rbc-boiler",
+        similarity_key="teren prince",
+    )
+    post = render(item)
+    assert "Подробиці читайте на сайті" not in post
+    assert post.count("Більше в джерелі:") == 1
+    assert "Короткий зміст події одним реченням без зайвих оцінок" in post
 
 
 def test_ukraine_news_uses_complete_lines_without_ellipsis() -> None:
@@ -160,7 +196,7 @@ def test_ukraine_news_uses_complete_lines_without_ellipsis() -> None:
     assert "…" not in post
     assert not lines[0].rstrip("</b>").endswith("конструкти")
     assert not lines[1].endswith("че.")
-    assert lines[1].endswith(".")
+    assert not lines[1].endswith(".")
     assert "Більше в джерелі:" in post
 
 

@@ -119,12 +119,11 @@ class SourceRunner:
         )
         self.publisher = Publisher(settings, db)
         self._last_published_at: datetime | None = None
+        self._last_published_source: str | None = None
 
     def _effective_publish_delay_seconds(self) -> int:
         delay = self.settings.delayed_publish_seconds
-        if self.settings.content_scope == "stars":
-            return max(delay, 90)
-        return delay
+        return max(delay, 660)
 
     async def run_once(self, *, publish_queue: bool = True) -> RunStats:
         run_id = self.db.create_run()
@@ -180,7 +179,7 @@ class SourceRunner:
 
     async def publish_ready_once(self) -> int:
         stats = RunStats()
-        await self._publish_ready_queue(stats)
+        await self._publish_ready_queue(stats, max_items=1)
         return stats.published_count
 
     async def _handle_item(self, raw: RawItem, relevance: RelevanceEngine, stats: RunStats) -> None:
@@ -235,19 +234,26 @@ class SourceRunner:
         source_stats.queued += 1
         stats.note(f"queued_for_publish:{raw.source_name}:{raw.url}")
 
-    async def _publish_ready_queue(self, stats: RunStats) -> None:
+    async def _publish_ready_queue(self, stats: RunStats, max_items: int | None = None) -> None:
         # Preview mode does not change item statuses, so we avoid an infinite loop.
         single_pass = self.settings.preview_mode or not (
             self.settings.auto_publish or self.settings.telegram_admin_chat_id
         )
+        attempted = 0
         while True:
+            if max_items is not None and attempted >= max_items:
+                break
             wave_size = max(self.settings.max_publish_per_run or 50, 1)
+            if max_items is not None:
+                wave_size = min(wave_size, max_items - attempted)
             candidates = self.db.ready_items_for_publish(limit=max(wave_size * 20, 100))
             if not candidates:
                 break
-            for item_id, item in self._fair_ready_items(candidates, min(len(candidates), wave_size)):
+            selected = self._fair_ready_items(candidates, min(len(candidates), wave_size))
+            for item_id, item in selected:
                 stats.note(f"publishing_queued:{item.source_name}:{item.url}")
                 await self._rewrite_and_publish(item_id, item, stats)
+                attempted += 1
             if single_pass:
                 break
 
@@ -259,6 +265,11 @@ class SourceRunner:
                 by_source[item.source_name] = []
                 source_order.append(item.source_name)
             by_source[item.source_name].append((item_id, item))
+
+        last_source = getattr(self, "_last_published_source", None)
+        if last_source and last_source in source_order:
+            pivot = source_order.index(last_source)
+            source_order = source_order[pivot + 1 :] + source_order[: pivot + 1]
 
         selected = []
         while len(selected) < limit and any(by_source.values()):
@@ -363,6 +374,7 @@ class SourceRunner:
             stats.published_count += 1
             stats.source(normalized.source_name).published += 1
             self._last_published_at = datetime.now(UTC)
+            self._last_published_source = normalized.source_name
 
     def _build_sources(self):
         configured = {row["name"]: row for row in self.db.get_enabled_sources()}

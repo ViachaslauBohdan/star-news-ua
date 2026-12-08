@@ -71,8 +71,8 @@ Edit `.env` with your Telegram bot token and target chats.
 - `RELEVANCE_THRESHOLD`: Default `60`.
 - `FUZZY_DUP_THRESHOLD`: Default `88`.
 - `AD_SLOT_EVERY_N_POSTS`: Reserved monetization knob for ad placement cadence.
-- `DELAYED_PUBLISH_SECONDS`: Delay before the second and later posts in the same scan run. Default `300`, so multiple fresh posts are spaced by five minutes.
-- `MAX_PUBLISH_PER_RUN`: Publishing wave size per queue pass. Default `3`; backlog still drains continuously wave-by-wave with `DELAYED_PUBLISH_SECONDS` spacing.
+- `DELAYED_PUBLISH_SECONDS`: Minimum delay between posts in a long-lived worker. Scheduled GitHub runs publish at most one post each, so the workflow schedule controls spacing.
+- `MAX_PUBLISH_PER_RUN`: Batch size for a long-lived worker. Scheduled publishing uses `publish-one` and always processes one oldest queued post.
 - `ENABLE_INSTAGRAM`: Enables Instagram ingestion from a compliant provider feed or local JSON exports.
 - `INSTAGRAM_EXPORT_DIR`: Folder for JSON exports. Default `data/social/instagram`.
 - `INSTAGRAM_FEED_URL`: Optional JSON endpoint from a provider/export pipeline.
@@ -364,6 +364,40 @@ Environment=PYTHONUNBUFFERED=1
 WantedBy=multi-user.target
 ```
 
+## Running On Local Cron (macOS/Linux)
+
+Use this mode when you keep the bot on your own host and want periodic one-shot scans.
+
+1) Ensure virtualenv and env files exist (`.env` for stars, optional `.env.news` for news):
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+2) Install cron entries:
+
+```bash
+chmod +x scripts/cron_run_profile.sh scripts/install_cron.sh
+scripts/install_cron.sh
+```
+
+3) Schedule installed by default:
+
+- stars profile: every `15` minutes
+- news profile: every `15` minutes with `+7` minute offset (to avoid overlap)
+
+4) Verify:
+
+```bash
+crontab -l
+tail -f logs/cron-stars.log
+tail -f logs/cron-news.log
+```
+
+`scripts/cron_run_profile.sh` uses a per-profile lock directory in `data/locks/` so overlapping cron ticks skip safely instead of running twice in parallel.
+
 ## Running On Vercel Cron (Every 15 Minutes)
 
 Use this mode for serverless scheduling and persistent cloud state.
@@ -371,6 +405,16 @@ Use this mode for serverless scheduling and persistent cloud state.
 1) Create a Supabase project (free/cheap tier with web dashboard) and copy the Postgres connection string.
 
 2) Open Supabase SQL Editor and run `sql/schema_postgres.sql` once to bootstrap tables.
+
+Quick local alternative (same result, from terminal):
+
+```bash
+export DATABASE_URL='postgresql://...'
+chmod +x scripts/bootstrap_supabase.sh
+scripts/bootstrap_supabase.sh
+```
+
+This applies `sql/schema_postgres.sql` through `psql` and then runs `init-db` so default sources/entities are present for both profiles (`stars`, and `news` if `.env.news` exists).
 
 3) In Vercel project environment variables, set:
 
@@ -413,6 +457,21 @@ Production notes:
 - Keep `MAX_PUBLISH_PER_RUN` conservative to keep each publish wave short on serverless.
 - If you keep `DELAYED_PUBLISH_SECONDS` high, a single run may approach Vercel timeout limits.
 - Dedup uniqueness in the DB helps protect against occasional cron retries.
+
+## Free GitHub Actions Deployment
+
+The recommended $0 setup for this project uses the public GitHub repository for scheduled jobs and two free Supabase Postgres projects for durable queues. Separate databases keep the stars and general-news profiles isolated. GitHub-hosted Actions minutes are free for public repositories; Supabase Free projects can pause after a week of low activity, so this bot's scheduled database traffic should keep them active. GitHub may delay scheduled events, and this is a low-cost scheduled service rather than an always-on worker.
+
+Create two Supabase Free projects, one for stars and one for news. In each project's SQL Editor, run `sql/schema_postgres.sql`. Add `TELEGRAM_BOT_TOKEN` to the GitHub Environment named `ua stars`. Add these repository secrets in Settings > Secrets and variables > Actions:
+
+- `DATABASE_URL_STARS` (stars project's Postgres connection string)
+- `SUPABASE_NEWS_DATABASE_URL` (news project's Postgres connection string)
+
+The workflow targets `@uastarsnews` and `@topnewsuaUKR` directly; admin-chat secrets are not needed while auto-publishing is enabled.
+
+The workflow initializes each database, publishes at most the oldest queued post, then scans and appends newly found stories. It runs every five minutes, with a separate concurrency group per channel. This keeps the queue durable and FIFO while allowing the two profiles to run independently. The source scan may take several minutes; scheduled GitHub events can be delayed during high load. Open Actions and run `Telegram news bot` once with `workflow_dispatch` after adding secrets to initialize and verify both channels.
+
+OpenAI rewriting is disabled in this free configuration to avoid API charges. The existing deterministic Ukrainian formatter is used instead. The workflow never prints secret values; Telegram tokens and database URLs must only be stored as GitHub Actions secrets.
 
 ## Analytics
 

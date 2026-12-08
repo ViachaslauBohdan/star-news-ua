@@ -64,6 +64,55 @@ _METADATA_IN_SNIPPET_RE = re.compile(
     re.IGNORECASE,
 )
 
+_READ_SITE_CTA_RES: tuple[re.Pattern[str], ...] = (
+    # Use word boundaries so we do not match inside normal words (e.g. "ринку" contains "на").
+    re.compile(
+        r"(?i)(?:^|[\s.:;—\-|])(?:"
+        r"подроб(?:иц|ност)і\s+читайте\s+на\s+сайті"
+        r"|читайте\s+на\s+сайті"
+        r"|детальніше\s+на\s+сайті"
+        r"|деталі\s+на\s+сайті"
+        r"|деталі\s+—\s*у\s+матеріалі"
+        r"|деталі\s+у\s+матеріалі"
+        r"|детальніше\s+—\s*за\s+посиланням"
+        r"|детальніше\s+за\s+посиланням"
+        r"|більше\s+за\s+посиланням"
+        r"|читайте\s+повністю"
+        r")(?=[\s.:;—\-|]*$)",
+    ),
+)
+
+
+def _strip_read_site_cta_suffix(text: str) -> str:
+    """Remove trailing 'read on site' boilerplate often copied from RSS snippets."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    for pattern in _READ_SITE_CTA_RES:
+        # Do not strip sentence-ending '.' here — it's not CTA punctuation.
+        cleaned = pattern.sub("", cleaned).strip(" \n\t:;—-|")
+    return cleaned.strip()
+
+
+def _drop_trailing_period(text: str) -> str:
+    """Keep line natural but without a forced terminal dot."""
+    out = (text or "").rstrip()
+    if out.endswith("."):
+        return out[:-1].rstrip()
+    return out
+
+
+def _looks_like_read_site_cta_only(text: str) -> bool:
+    stripped = _strip_read_site_cta_suffix(text)
+    if not stripped:
+        return True
+    return _norm_for_repeat_check(stripped) == _norm_for_repeat_check(text) and bool(
+        re.search(
+            r"(?i)(?:подроб|читайте\s+на\s+сайті|детальніше|деталі\s+на\s+сайті|більше\s+за\s+посиланням)",
+            stripped,
+        )
+    )
+
 
 def _pool_key_for_category(category: str) -> str:
     return _CATEGORY_EMOJI_KEY.get(category, "general")
@@ -111,6 +160,94 @@ def _strip_leading_title_repeat(text: str, title: str) -> str:
             continue
         break
     return cleaned.strip()
+
+
+def _strip_leading_prefixes(text: str, prefixes: list[str]) -> str:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    for _ in range(24):
+        progressed = False
+        for prefix in prefixes:
+            p = (prefix or "").strip()
+            if not p:
+                continue
+            if cleaned.casefold().startswith(p.casefold()):
+                cleaned = cleaned[len(p) :].lstrip(" .—-:|\n\t")
+                progressed = True
+                break
+        if not progressed:
+            break
+    return cleaned.strip()
+
+
+_DANGLING_HEADLINE_TOKENS_UK: frozenset[str] = frozenset(
+    {
+        "проти",
+        "для",
+        "про",
+        "на",
+        "у",
+        "в",
+        "до",
+        "від",
+        "із",
+        "з",
+        "та",
+        "і",
+        "як",
+        "що",
+        "чи",
+        "але",
+        "через",
+        "після",
+        "перед",
+        "при",
+        "без",
+        "над",
+        "під",
+        "між",
+    }
+)
+
+
+def _extend_headline_past_dangling_token(head: str, source: str, *, soft_limit: int, hard_limit: int) -> str:
+    """If headline was cut on a function word like 'проти', try to include the next token from the source."""
+    head_norm = " ".join((head or "").split()).strip()
+    src_norm = " ".join((source or "").split()).strip()
+    if not head_norm or not src_norm:
+        return head_norm
+    if len(head_norm) >= len(src_norm):
+        return head_norm
+
+    idx = src_norm.casefold().find(head_norm.casefold())
+    if idx != 0:
+        return head_norm
+
+    head_words = head_norm.split()
+    src_words = src_norm.split()
+    if len(src_words) < len(head_words) + 1:
+        return head_norm
+
+    if head_words[-1].casefold() not in _DANGLING_HEADLINE_TOKENS_UK:
+        return head_norm
+
+    if src_words[: len(head_words)] != head_words:
+        return head_norm
+
+    extended_words = list(head_words)
+    pos = len(head_words)
+    while pos < len(src_words):
+        next_word = src_words[pos]
+        candidate = " ".join([*extended_words, next_word]).strip()
+        if len(candidate) > hard_limit:
+            break
+        extended_words.append(next_word)
+        pos += 1
+        if len(candidate) >= soft_limit:
+            break
+
+    return " ".join(extended_words).strip()
 
 
 def _norm_for_repeat_check(text: str) -> str:
@@ -172,6 +309,8 @@ def _clean_snippet_for_pair(snippet: str) -> str:
 
 
 def _is_weak_detail_line(text: str) -> bool:
+    if _looks_like_read_site_cta_only(text):
+        return True
     normalized = _norm_for_repeat_check(text)
     if not normalized:
         return True
@@ -198,11 +337,12 @@ def _sentences_from_text(text: str) -> list[str]:
     return [part.strip(" \n\t-—|") for part in parts if part.strip(" \n\t-—|")]
 
 
-def _supporting_detail_line(title: str, facts: list[str], *raw_texts: str) -> str:
+def _supporting_detail_line(title: str, facts: list[str], headline: str | None = None, *raw_texts: str) -> str:
     """Second Telegram line: a real supporting detail/dek, not a generated filler."""
+    prefixes = [p for p in (title, headline or "") if p]
     candidates: list[str] = []
     for raw in raw_texts:
-        cleaned = _strip_leading_title_repeat(_clean_snippet_for_pair(raw), title)
+        cleaned = _strip_leading_prefixes(_clean_snippet_for_pair(raw), prefixes)
         candidates.extend(_sentences_from_text(cleaned))
     candidates.extend(fact for fact in facts if not _looks_pretruncated(fact))
 
@@ -210,11 +350,13 @@ def _supporting_detail_line(title: str, facts: list[str], *raw_texts: str) -> st
         if _looks_pretruncated(candidate):
             continue
         body = _remove_repeated_number_fragments(candidate, title)
+        body = _strip_read_site_cta_suffix(body)
         body = _short_line(body, 190).strip()
-        if _is_weak_detail_line(body) or _is_repeat_of_title(body, title):
-            continue
         if body and body[-1] not in ".!?…":
             body += "."
+        body = _drop_trailing_period(body)
+        if _is_weak_detail_line(body) or _is_repeat_of_title(body, title):
+            continue
         return body
     return ""
 
@@ -266,25 +408,26 @@ def _pair_facts(facts: list[str], title: str, snippet: str) -> tuple[str, str]:
 
 
 def _short_line(text: str, max_chars: int = 82) -> str:
-    return _complete_short_sentence(" ".join((text or "").split()), max_chars)
+    raw = _complete_short_sentence(" ".join((text or "").split()), max_chars)
+    return _trim_dangling_tail(raw)
 
 
 def _complete_short_sentence(text: str, max_chars: int) -> str:
-    cleaned = " ".join((text or "").split()).strip(" .,…")
+    cleaned = " ".join((text or "").split()).strip(" ,…")
     if len(cleaned) <= max_chars:
         return cleaned
     limit = max(24, max_chars)
     head = cleaned[:limit].rstrip(" ,;:—-")
     cut_at = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
     if cut_at >= 36:
-        return _trim_dangling_tail(head[:cut_at + 1])
+        return head[: cut_at + 1].strip(" .,…")
     for sep in (", ", " — ", " – ", ": "):
         cut_at = head.rfind(sep)
         if cut_at >= 42:
-            return _trim_dangling_tail(head[:cut_at])
+            return head[:cut_at].strip(" .,…")
     space_at = head.rfind(" ")
     if space_at >= 42:
-        return _trim_dangling_tail(head[:space_at])
+        return head[:space_at].strip(" .,…")
     return ""
 
 
@@ -313,7 +456,9 @@ def _headline_candidate(text: str, max_chars: int = 86) -> str:
                 combined_words.append(word)
             if combined_words:
                 return _trim_dangling_tail(first + sep + " ".join(combined_words))
-    return _complete_short_sentence(cleaned, max_chars)
+    head = _complete_short_sentence(cleaned, max_chars)
+    head = _extend_headline_past_dangling_token(head, cleaned, soft_limit=max_chars, hard_limit=max_chars + 24)
+    return _trim_dangling_tail(head)
 
 
 def _looks_pretruncated(text: str) -> bool:
@@ -325,7 +470,7 @@ def _looks_pretruncated(text: str) -> bool:
 
 
 _DANGLING_TAIL_RE = re.compile(
-    r"\s+(?:щодо|стосовно|через|після|перед|для|про|при|без|за|на|у|в|до|від|із|з|та|і|що|того|який|яка|яке|які)(?:\s+\w{1,12}){0,2}$",
+    r"\s+(?:щодо|стосовно|через|після|перед|для|про|при|без|за|на|у|в|до|від|із|з|та|і|що|проти|того|який|яка|яке|які)\s*$",
     re.IGNORECASE,
 )
 
@@ -465,7 +610,9 @@ def _consequence_line(category: str, fingerprint: str) -> str:
 
 
 def _detail_body(fact: str, title: str) -> str:
-    body = _short_line(fact, 190).strip()
+    body = _strip_read_site_cta_suffix(_short_line(fact, 190).strip())
+    if body and body[-1] not in ".!?…":
+        body += "."
     if _is_weak_detail_line(body):
         body = ""
     if _is_repeat_of_title(body, title):
@@ -476,6 +623,7 @@ def _detail_body(fact: str, title: str) -> str:
         body = ""
     if body and body[-1] not in ".!?…":
         body += "."
+    body = _drop_trailing_period(body)
     return body
 
 
@@ -488,11 +636,12 @@ def _source_link(item: NormalizedItem) -> str | None:
 
 def build_news_blocks(item: NormalizedItem, title: str, facts: list[str], hashtag: str) -> list[str]:
     """Telegram HTML news format for TOPNEWS UA."""
-    f1, f2 = _pair_facts(facts, title, item.raw_snippet or item.raw_body or "")
     headline = _reaction_headline(title)
+    f1, f2 = _pair_facts(facts, title, item.raw_snippet or item.raw_body or "")
     prefix = _headline_prefix(item.category, title)
     lead = f"{prefix}<b>{_html(headline)}</b>" if prefix else f"<b>{_html(headline)}</b>"
-    body = _supporting_detail_line(title, [f1, f2, *facts], item.raw_snippet, item.raw_body)
+    body = _supporting_detail_line(title, [f1, f2, *facts], headline, item.raw_snippet, item.raw_body)
+    body = _strip_read_site_cta_suffix(body)
     lines = [lead]
     if body:
         lines.append(_html(body))
@@ -506,8 +655,11 @@ def build_news_blocks(item: NormalizedItem, title: str, facts: list[str], hashta
 def build_urgent_news_lines(item: NormalizedItem, title: str, facts: list[str], hashtag: str) -> list[str]:
     f1 = facts[0] if facts else title
     headline = _reaction_headline(title)
-    lines = [f"❗️<b>{_html(headline)}</b>"]
-    body = _supporting_detail_line(title, [*facts, f1], item.raw_snippet, item.raw_body)
+    prefix = _headline_prefix(item.category, title)
+    lead = f"{prefix}<b>{_html(headline)}</b>" if prefix else f"<b>{_html(headline)}</b>"
+    lines = [lead]
+    body = _supporting_detail_line(title, [*facts, f1], headline, item.raw_snippet, item.raw_body)
+    body = _strip_read_site_cta_suffix(body)
     if body:
         lines.append(_html(body))
     source = _source_link(item)

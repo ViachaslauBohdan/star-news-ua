@@ -1,79 +1,105 @@
-name: Run bot scan (GitHub only)
+name: Telegram news bot
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   scan-stars:
+    name: Scan and publish UA Stars
     runs-on: ubuntu-latest
+    environment: "ua stars"
+    timeout-minutes: 10
+    concurrency:
+      group: telegram-bot-stars
+      cancel-in-progress: false
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID_STARS }}
-      TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID_STARS }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      TELEGRAM_CHANNEL_ID: "@uastarsnews"
+      DATABASE_URL: ${{ secrets.DATABASE_URL_STARS }}
       APP_PROFILE: stars
       CONTENT_SCOPE: stars
       DB_PATH: data/stars.db
-      ENABLE_OPENAI: "true"
-      AUTO_PUBLISH: "false"
+      APP_LANGUAGE: uk
       DRY_RUN: "false"
+      AUTO_PUBLISH: "true"
       PREVIEW_MODE: "false"
-      DELAYED_PUBLISH_SECONDS: "600"
+      ENABLE_OPENAI: "false"
+      DELAYED_PUBLISH_SECONDS: "0"
       MAX_PUBLISH_PER_RUN: "1"
+      MAX_ITEM_AGE_HOURS: "24"
+      RELEVANCE_THRESHOLD: "60"
+      FUZZY_DUP_THRESHOLD: "88"
+      LOG_LEVEL: INFO
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
-      - name: Initialize database
+      - name: Initialize persistent database
         run: python -m app.main init-db
 
-      - name: Run one scan (stars)
-        run: python -m app.main scan-once
+      - name: Publish oldest queued post
+        run: python -m app.main publish-one
+
+      - name: Scan sources and append new stories
+        run: python -m app.main scan-only
 
   scan-news:
+    name: Scan and publish TOPNEWS UA
     runs-on: ubuntu-latest
+    environment: "ua stars"
+    timeout-minutes: 10
+    concurrency:
+      group: telegram-bot-news
+      cancel-in-progress: false
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID_NEWS }}
-      TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID_NEWS }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      TELEGRAM_CHANNEL_ID: "@topnewsuaUKR"
+      DATABASE_URL: ${{ secrets.SUPABASE_NEWS_DATABASE_URL }}
       APP_PROFILE: news
       CONTENT_SCOPE: ukraine_news
       DB_PATH: data/news.db
-      ENABLE_OPENAI: "true"
-      AUTO_PUBLISH: "false"
+      APP_LANGUAGE: uk
       DRY_RUN: "false"
+      AUTO_PUBLISH: "true"
       PREVIEW_MODE: "false"
-      DELAYED_PUBLISH_SECONDS: "600"
+      ENABLE_OPENAI: "false"
+      ENABLE_TELETHON_SOURCES: "true"
+      DELAYED_PUBLISH_SECONDS: "0"
       MAX_PUBLISH_PER_RUN: "1"
+      MAX_ITEM_AGE_HOURS: "6"
+      RELEVANCE_THRESHOLD: "60"
+      FUZZY_DUP_THRESHOLD: "90"
+      LOG_LEVEL: INFO
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
-      - name: Initialize database
+      - name: Initialize persistent database
         run: python -m app.main init-db
 
-      - name: Run one scan (news)
-        run: python -m app.main scan-once
+      - name: Publish oldest queued post
+        run: python -m app.main publish-one
+
+      - name: Scan sources and append new stories
+        run: python -m app.main scan-only

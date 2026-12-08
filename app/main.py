@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import json
+import os
 
 from app.config import get_settings
 from app.db import Database
@@ -14,8 +16,36 @@ from app.services.source_runner import SourceRunner, run_forever
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="UA Stars Money Bot")
     parser.add_argument("--env-file", default=None, help="Optional env overlay, for example .env.news")
-    parser.add_argument("command", choices=["init-db", "scan-once", "run", "summary"], nargs="?", default="scan-once")
+    parser.add_argument(
+        "command",
+        choices=["init-db", "scan-once", "scan-only", "publish-one", "run", "summary"],
+        nargs="?",
+        default="scan-once",
+    )
     return parser
+
+
+def _single_instance_lock_path(db_path: str, app_profile: str, content_scope: str) -> str:
+    db_filename = os.path.basename(db_path) or "app.db"
+    db_stem = os.path.splitext(db_filename)[0] or "app"
+    lock_dir = os.path.join(os.path.dirname(db_path) or ".", "locks")
+    os.makedirs(lock_dir, exist_ok=True)
+    return os.path.join(lock_dir, f"{db_stem}.{app_profile}.{content_scope}.run.lock")
+
+
+def _acquire_run_lock(settings) -> tuple[bool, object | None, str]:
+    path = _single_instance_lock_path(str(settings.db_path), settings.app_profile, settings.content_scope)
+    lock_file = open(path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock_file.close()
+        return False, None, path
+    lock_file.seek(0)
+    lock_file.truncate(0)
+    lock_file.write(str(os.getpid()))
+    lock_file.flush()
+    return True, lock_file, path
 
 
 async def async_main() -> None:
@@ -33,10 +63,25 @@ async def async_main() -> None:
         print(json.dumps(AnalyticsService(db).summary(), ensure_ascii=False, indent=2))
         return
     if args.command == "run":
-        await run_forever(settings, db)
+        acquired, lock_file, lock_path = _acquire_run_lock(settings)
+        if not acquired:
+            print(f"Run already active for this profile. Lock: {lock_path}")
+            return
+        try:
+            await run_forever(settings, db)
+        finally:
+            if lock_file is not None:
+                lock_file.close()
         return
 
-    stats = await SourceRunner(settings, db).run_once()
+    if args.command == "publish-one":
+        db.requeue_failed_items()
+        runner = SourceRunner(settings, db)
+        published = await runner.publish_ready_once()
+        print(json.dumps({"published_count": published}, ensure_ascii=False))
+        return
+
+    stats = await SourceRunner(settings, db).run_once(publish_queue=args.command != "scan-only")
     print(
         json.dumps(
             {

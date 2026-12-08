@@ -21,6 +21,7 @@ from app.prompts import (
     STARS_SHOTS_UK,
 )
 from app.services.news_format import (
+    _short_line as news_short_line,
     build_news_blocks,
     build_urgent_news_lines,
     news_hashtag_for_category,
@@ -432,7 +433,7 @@ class RewriteService:
                 continue
             if self._word_overlap_ratio(line, event) >= 0.55:
                 continue
-            return truncate(line, 165)
+            return self._drop_trailing_period(truncate(line, 165))
         if category == "concerts":
             concert_line = self._concert_compact_body(event)
             if concert_line:
@@ -440,8 +441,14 @@ class RewriteService:
         for line in (context, consequence):
             line = self._clean_text(line).strip()
             if line and not self._is_generic_star_line(line) and self._word_overlap_ratio(line, event) < 0.5:
-                return truncate(line, 150)
+                return self._drop_trailing_period(truncate(line, 150))
         return ""
+
+    def _drop_trailing_period(self, value: str) -> str:
+        out = (value or "").rstrip()
+        if out.endswith("."):
+            return out[:-1].rstrip()
+        return out
 
     def _is_generic_star_line(self, line: str) -> bool:
         lowered = line.casefold()
@@ -530,6 +537,10 @@ class RewriteService:
             return "Публічна заява швидко стала інфоприводом."
         return "Одна деталь швидко винесла історію в стрічку."
 
+    def _truncate_complete_sentence(self, text: str, max_chars: int = 115) -> str:
+        """Prefer complete sentences without ellipsis truncation (used for TOPNEWS fact lines)."""
+        return news_short_line(text, max_chars)
+
     def _fact_lines(
         self, item: NormalizedItem, max_lines: int, *, for_stars: bool = False, for_ukraine_news: bool = False
     ) -> list[str]:
@@ -544,7 +555,7 @@ class RewriteService:
             if item.matched_entities:
                 return [] if for_stars else [self._title_fact_line(title)][:max_lines]
             if for_ukraine_news:
-                return [self._ensure_sentence(truncate(title, 115))][:max_lines]
+                return [self._ensure_sentence(self._truncate_complete_sentence(title, 115))][:max_lines]
             return ["Є короткий опис події без додаткових деталей."][:max_lines]
         sentences = self._sentences(body)
         facts: list[str] = []
@@ -552,7 +563,8 @@ class RewriteService:
             cleaned = self._strip_title_repetition(sentence, title).strip(" .—-:|\n\t")
             if not cleaned or cleaned.casefold() == title.casefold():
                 continue
-            facts.append(self._ensure_sentence(truncate(cleaned, 115)))
+            clipped = self._truncate_complete_sentence(cleaned, 115) if for_ukraine_news else truncate(cleaned, 115)
+            facts.append(self._ensure_sentence(clipped))
             if len(facts) >= max_lines:
                 break
         if facts:
@@ -560,7 +572,7 @@ class RewriteService:
         if for_stars:
             return []
         if for_ukraine_news:
-            return [self._ensure_sentence(truncate(title, 115))][:max_lines]
+            return [self._ensure_sentence(self._truncate_complete_sentence(title, 115))][:max_lines]
         return ["Деталі поки короткі."]
 
     def _context_for(self, item: NormalizedItem) -> str:
