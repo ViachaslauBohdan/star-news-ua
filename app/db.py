@@ -1084,7 +1084,11 @@ class Database:
             ) VALUES ({placeholders}) {conflict}
         """
         with self.connect() as conn:
-            conn.executemany(sql, values)
+            if self.is_postgres:
+                with conn.cursor() as cur:
+                    cur.executemany(sql, values)
+            else:
+                conn.executemany(sql, values)
 
     def recent_source_health(self, limit: int = 50) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 500))
