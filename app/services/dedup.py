@@ -17,32 +17,50 @@ class DuplicateCheck:
 
 
 class DedupService:
-    def __init__(self, db: Database, fuzzy_threshold: int = 88):
+    def __init__(self, db: Database, fuzzy_threshold: int = 88, *, use_similarity_cache: bool = False):
         self.db = db
         self.fuzzy_threshold = fuzzy_threshold
+        self.use_similarity_cache = use_similarity_cache
+        self._similarity_cache: list[tuple[int, str, str]] | None = None
+
+    def reset_cache(self) -> None:
+        self._similarity_cache = None
+
+    def record_seen(self, item_id: int, title: str, similarity_key: str) -> None:
+        if self._similarity_cache is not None and similarity_key:
+            self._similarity_cache.append((item_id, title, similarity_key))
+
+    def _recent_similarity_keys(self) -> list[tuple[int, str, str]]:
+        if not self.use_similarity_cache:
+            return self.db.recent_similarity_keys()
+        if self._similarity_cache is None:
+            self._similarity_cache = list(self.db.recent_similarity_keys())
+        return self._similarity_cache
 
     def is_duplicate(self, item: NormalizedItem) -> tuple[bool, str | None]:
         result = self.check_duplicate(item)
         return result.is_duplicate, result.reason
 
     def check_duplicate(self, item: NormalizedItem) -> DuplicateCheck:
-        if self.db.fingerprint_exists(item.fingerprint):
-            item_id = self.db.item_id_by_fingerprint(item.fingerprint)
-            status = self.db.item_status_by_fingerprint(item.fingerprint)
+        fp_hit = self.db.lookup_item_by_fingerprint(item.fingerprint)
+        if fp_hit:
+            item_id = fp_hit["id"]
+            status = fp_hit["status"]
             if status == ItemStatus.IRRELEVANT.value:
                 return DuplicateCheck(False, "reactivate:fingerprint", item_id, 100)
-            if status in {ItemStatus.READY.value, ItemStatus.FAILED.value} and item_id and not self.db.item_already_published(item_id):
+            if status in {ItemStatus.READY.value, ItemStatus.FAILED.value} and not fp_hit["already_published"]:
                 return DuplicateCheck(False, "retry:fingerprint", item_id, 100)
             return DuplicateCheck(True, "fingerprint", item_id, 100)
-        if self.db.canonical_url_exists(item.canonical_url):
-            item_id = self.db.item_id_by_canonical_url(item.canonical_url)
-            status = self.db.item_status_by_canonical_url(item.canonical_url)
+        url_hit = self.db.lookup_item_by_canonical_url(item.canonical_url)
+        if url_hit:
+            item_id = url_hit["id"]
+            status = url_hit["status"]
             if status == ItemStatus.IRRELEVANT.value:
                 return DuplicateCheck(False, "reactivate:canonical_url", item_id, 100)
-            if status in {ItemStatus.READY.value, ItemStatus.FAILED.value} and item_id and not self.db.item_already_published(item_id):
+            if status in {ItemStatus.READY.value, ItemStatus.FAILED.value} and not url_hit["already_published"]:
                 return DuplicateCheck(False, "retry:canonical_url", item_id, 100)
             return DuplicateCheck(True, "canonical_url", item_id, 100)
-        for existing_id, _title, similarity_key in self.db.recent_similarity_keys():
+        for existing_id, _title, similarity_key in self._recent_similarity_keys():
             score = fuzz.token_set_ratio(item.similarity_key, similarity_key)
             if score >= self.fuzzy_threshold:
                 return DuplicateCheck(True, f"fuzzy:{existing_id}:{score}", existing_id, score)

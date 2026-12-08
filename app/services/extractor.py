@@ -30,8 +30,10 @@ class Extractor:
         )
 
     def _raw_body_with_metadata(self, raw: RawItem) -> str:
+        parts = [raw.raw_body.strip()]
+        if raw.metadata.get("source_kind") == "ticket" and "source_kind=ticket" not in raw.raw_body:
+            parts.append("source_kind=ticket")
         image_url = raw.metadata.get("image_url") or raw.metadata.get("imageUrl")
-        if not image_url:
-            return raw.raw_body
-        marker = f"image_url={image_url}"
-        return f"{raw.raw_body}\n{marker}".strip()
+        if image_url:
+            parts.append(f"image_url={image_url}")
+        return "\n".join(part for part in parts if part)

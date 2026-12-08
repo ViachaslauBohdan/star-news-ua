@@ -1,13 +1,32 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from app.models import RawItem
 from app.sources.base import BaseSource
-from app.utils.dates import parse_date
+from app.utils.dates import KYIV_TZ, extract_date_from_url, parse_date
 from app.utils.text import compact_whitespace
 
 
 class HTMLSource(BaseSource):
     """Generic selector-based HTML listing source."""
+
+    def _extract_card_published_at(self, node, url: str):
+        if node is not None:
+            for selector in ("time[datetime]", "time", "[datetime]", ".date", ".time", ".article__time", ".news-time"):
+                found = node.select_one(selector)
+                if not found:
+                    continue
+                raw_value = found.get("datetime") or found.get_text(" ", strip=True)
+                parsed = parse_date(raw_value)
+                if parsed:
+                    return parsed
+        url_date = extract_date_from_url(url)
+        if url_date is not None:
+            today_kyiv = datetime.now(UTC).astimezone(KYIV_TZ).date()
+            if url_date.astimezone(KYIV_TZ).date() < today_kyiv:
+                return url_date
+        return None
 
     def fetch_items(self) -> list[RawItem]:
         selectors = self.config.selectors
@@ -23,13 +42,12 @@ class HTMLSource(BaseSource):
             url = self.extract_href(node, link_selector)
             snippet = self.extract_text(node, snippet_selector)
             image_url = self.extract_image_url(node)
-            time_node = node.select_one("time[datetime]")
-            published_at = parse_date(time_node.get("datetime")) if time_node else None
+            published_at = self._extract_card_published_at(node, url)
             if self.config.extra.get("fetch_article_metadata", True) and len(items) < metadata_limit:
                 metadata = self.extract_page_metadata(url)
                 snippet = snippet or metadata.get("description") or ""
                 image_url = image_url or metadata.get("image_url") or ""
-                published_at = published_at or metadata.get("published_at")
+                published_at = metadata.get("published_at") or published_at
             if title and url:
                 items.append(
                     RawItem(
@@ -56,15 +74,17 @@ class HTMLSource(BaseSource):
             if not self._looks_like_story_link(title, url) or url in seen:
                 continue
             seen.add(url)
+            snippet = ""
             image_url = ""
             card = anchor.find_parent(["article", "li"]) or anchor.parent
-            time_node = card.select_one("time[datetime]") if card else None
-            published_at = parse_date(time_node.get("datetime")) if time_node else None
+            if card:
+                image_url = self.extract_image_url(card)
+            published_at = self._extract_card_published_at(card, url)
             if self.config.extra.get("fetch_article_metadata", True) and len(items) < metadata_limit:
                 metadata = self.extract_page_metadata(url)
                 snippet = metadata.get("description") or ""
-                image_url = metadata.get("image_url") or ""
-                published_at = published_at or metadata.get("published_at")
+                image_url = image_url or metadata.get("image_url") or ""
+                published_at = metadata.get("published_at") or published_at
             items.append(
                 RawItem(
                     source_name=self.config.name,

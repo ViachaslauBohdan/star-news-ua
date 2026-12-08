@@ -144,8 +144,11 @@ def sanitize_news_copy(text: str) -> str:
             pattern = re.compile(re.escape(phrase), re.IGNORECASE)
             out = pattern.sub("", out)
             lowered = out.casefold()
-    blocks = [b.strip() for b in out.split("\n\n")]
-    blocks = [" ".join(b.split()) for b in blocks if b]
+    blocks: list[str] = []
+    for raw_block in out.split("\n\n"):
+        lines = [" ".join(line.split()) for line in raw_block.splitlines() if line.strip()]
+        if lines:
+            blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
 
@@ -337,28 +340,85 @@ def _sentences_from_text(text: str) -> list[str]:
     return [part.strip(" \n\t-—|") for part in parts if part.strip(" \n\t-—|")]
 
 
-def _supporting_detail_line(title: str, facts: list[str], headline: str | None = None, *raw_texts: str) -> str:
-    """Second Telegram line: a real supporting detail/dek, not a generated filler."""
-    prefixes = [p for p in (title, headline or "") if p]
+_LEADING_CLOCK_RE = re.compile(r"^\s*(?:\d{1,2}\.\d{1,2}\.\d{4}\s*[-–—,]?\s*)?\d{1,2}:\d{2}\s*[-–—|:]?\s*")
+_LEADING_EMOJI_RE = re.compile(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\s❗️⚡️🚨🔥👀💔💸😳😱✨]+")
+_TRAILING_MEDIA_TAG_RE = re.compile(
+    r"\s*(?:\((?:фото|відео|фото,\s*відео|відео,\s*фото|оновлюється|оновлено)\)|\[(?:фото|відео|оновлено)\]|[-—|]\s*(?:фото|відео))\s*$",
+    re.IGNORECASE,
+)
+_DIRECT_QUOTE_RE = re.compile(r"(?:«([^»]{22,220})»|\"([^\"]{22,220})\")")
+
+
+def _clean_source_headline(title: str) -> str:
+    cleaned = " ".join((title or "").split())
+    for _ in range(4):
+        next_cleaned = _LEADING_EMOJI_RE.sub("", cleaned)
+        next_cleaned = _LEADING_CLOCK_RE.sub("", next_cleaned)
+        next_cleaned = re.sub(r"^\s*(?:змі|джерела|медіа)\s*:\s*", "", next_cleaned, flags=re.IGNORECASE)
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
+    for _ in range(3):
+        next_cleaned = _TRAILING_MEDIA_TAG_RE.sub("", cleaned).strip(" .,…—-:|")
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
+    return cleaned.strip(" .,…")
+
+
+def _extract_quote(text: str) -> str | None:
+    match = _DIRECT_QUOTE_RE.search(text or "")
+    if not match:
+        return None
+    quote = " ".join((match.group(1) or match.group(2) or "").split()).strip()
+    if len(quote) < 22 or _is_weak_detail_line(quote):
+        return None
+    return quote
+
+
+def _supporting_detail_lines(
+    title: str,
+    facts: list[str],
+    headline: str | None = None,
+    *raw_texts: str,
+    max_lines: int = 2,
+) -> list[str]:
+    """Extract up to max_lines crisp, distinct supporting details without filler or headline repeats."""
+    prefixes = [p for p in (title, headline or "", _clean_source_headline(title)) if p]
     candidates: list[str] = []
     for raw in raw_texts:
         cleaned = _strip_leading_prefixes(_clean_snippet_for_pair(raw), prefixes)
         candidates.extend(_sentences_from_text(cleaned))
     candidates.extend(fact for fact in facts if not _looks_pretruncated(fact))
 
+    chosen: list[str] = []
+    seen_norms: list[str] = []
     for candidate in candidates:
         if _looks_pretruncated(candidate):
             continue
         body = _remove_repeated_number_fragments(candidate, title)
         body = _strip_read_site_cta_suffix(body)
-        body = _short_line(body, 190).strip()
-        if body and body[-1] not in ".!?…":
-            body += "."
-        body = _drop_trailing_period(body)
-        if _is_weak_detail_line(body) or _is_repeat_of_title(body, title):
+        body = _short_line(body, 175).strip()
+        if not body or len(body) < 24:
             continue
-        return body
-    return ""
+        if _is_weak_detail_line(body) or _is_repeat_of_title(body, title) or _is_repeat_of_title(body, headline or ""):
+            continue
+        norm = _norm_for_repeat_check(body)
+        if any(norm == prev or norm in prev or prev in norm for prev in seen_norms):
+            continue
+        seen_norms.append(norm)
+        if body[-1] not in ".!?…":
+            body += "."
+        chosen.append(body)
+        if len(chosen) >= max_lines:
+            break
+    return chosen
+
+
+def _supporting_detail_line(title: str, facts: list[str], headline: str | None = None, *raw_texts: str) -> str:
+    """Second Telegram line: a real supporting detail/dek, not a generated filler."""
+    lines = _supporting_detail_lines(title, facts, headline, *raw_texts, max_lines=1)
+    return _drop_trailing_period(lines[0]) if lines else ""
 
 
 def _fact_line_when_body_repeats_headline(title: str) -> str:
@@ -486,7 +546,7 @@ def _trim_dangling_tail(text: str) -> str:
 
 
 def _reaction_headline(title: str) -> str:
-    cleaned = re.sub(r"^\s*(змі|джерела|медіа)\s*:\s*", "", title, flags=re.IGNORECASE)
+    cleaned = _clean_source_headline(title)
     lowered = cleaned.casefold()
     if "зеленськ" in lowered and any(word in lowered for word in ("поговор", "обговор")):
         return "Зеленський посилює переговори через партнерів"
@@ -498,29 +558,44 @@ def _reaction_headline(title: str) -> str:
         return "Курс знову тисне на ринок"
     if "знешкодили" in lowered and "окупант" in lowered:
         return "Втрати РФ знову пішли вгору"
-    return _headline_candidate(cleaned.strip(" ."), 86)
+    return _headline_candidate(cleaned.strip(" ."), 96)
 
 
 def _headline_prefix(category: str, title: str) -> str:
     lowered = f"{category} {title}".casefold()
-    urgent_tokens = (
+    breaking_tokens = (
         "терміново",
-        "атака",
-        "атакували",
         "вибух",
+        "тривог",
+        "ракет",
+        "шахед",
         "дтп",
         "загин",
+        "атакували",
+        "атака",
+    )
+    urgent_tokens = (
         "мобілізац",
         "відмов",
         "захоп",
         "перехоп",
         "зупини",
+        "санкц",
+        "удар",
     )
-    if category in {"emergency", "war", "politics", "world"} or any(token in lowered for token in urgent_tokens):
+    if category == "emergency" or any(token in lowered for token in breaking_tokens):
+        return "🚨"
+    if category == "war" or any(token in lowered for token in urgent_tokens):
         return "❗️"
-    if category in {"economy", "tech"}:
-        return ""
-    return ""
+    if category == "politics":
+        return "🇺🇦"
+    if category == "world":
+        return "🌍"
+    if category == "economy":
+        return "💰"
+    if category == "tech":
+        return "⚙️"
+    return "⚡️"
 
 
 def _why_line(category: str, fingerprint: str) -> str:
@@ -634,36 +709,56 @@ def _source_link(item: NormalizedItem) -> str | None:
     return f'Більше в джерелі: <a href="{_html_attr(item.url)}">{_html(source)}</a>'
 
 
+def _format_news_body_blocks(item: NormalizedItem, title: str, facts: list[str], headline: str) -> list[str]:
+    details = _supporting_detail_lines(title, facts, headline, item.raw_snippet, item.raw_body, max_lines=2)
+    quote = _extract_quote(f"{item.raw_snippet or ''} {item.raw_body or ''}")
+    blocks: list[str] = []
+
+    if len(details) >= 2:
+        if quote:
+            non_quote = [d for d in details if quote.casefold() not in d.casefold()]
+            if non_quote:
+                blocks.append(_html(non_quote[0]))
+            blocks.append(f"<blockquote>«{_html(quote)}»</blockquote>")
+        else:
+            blocks.append("\n".join(f"▪️ {_html(line)}" for line in details))
+    elif len(details) == 1:
+        if quote and quote.casefold() in details[0].casefold():
+            blocks.append(f"<blockquote>«{_html(quote)}»</blockquote>")
+        else:
+            blocks.append(_html(details[0]))
+            if quote:
+                blocks.append(f"<blockquote>«{_html(quote)}»</blockquote>")
+    elif quote:
+        blocks.append(f"<blockquote>«{_html(quote)}»</blockquote>")
+    return blocks
+
+
+def _news_footer_line(item: NormalizedItem) -> str:
+    source = _source_link(item)
+    if source:
+        return f"{source} · {TOPNEWS_FOOTER}"
+    return TOPNEWS_FOOTER
+
+
 def build_news_blocks(item: NormalizedItem, title: str, facts: list[str], hashtag: str) -> list[str]:
     """Telegram HTML news format for TOPNEWS UA."""
     headline = _reaction_headline(title)
     f1, f2 = _pair_facts(facts, title, item.raw_snippet or item.raw_body or "")
     prefix = _headline_prefix(item.category, title)
-    lead = f"{prefix}<b>{_html(headline)}</b>" if prefix else f"<b>{_html(headline)}</b>"
-    body = _supporting_detail_line(title, [f1, f2, *facts], headline, item.raw_snippet, item.raw_body)
-    body = _strip_read_site_cta_suffix(body)
+    lead = f"{prefix} <b>{_html(headline)}</b>" if prefix else f"<b>{_html(headline)}</b>"
     lines = [lead]
-    if body:
-        lines.append(_html(body))
-    source = _source_link(item)
-    if source:
-        lines.append(source)
-    lines.append(TOPNEWS_FOOTER)
+    lines.extend(_format_news_body_blocks(item, title, [f1, f2, *facts], headline))
+    lines.append(_news_footer_line(item))
     return lines
 
 
 def build_urgent_news_lines(item: NormalizedItem, title: str, facts: list[str], hashtag: str) -> list[str]:
     f1 = facts[0] if facts else title
     headline = _reaction_headline(title)
-    prefix = _headline_prefix(item.category, title)
-    lead = f"{prefix}<b>{_html(headline)}</b>" if prefix else f"<b>{_html(headline)}</b>"
+    prefix = _headline_prefix("emergency", title)
+    lead = f"{prefix} <b>{_html(headline)}</b>"
     lines = [lead]
-    body = _supporting_detail_line(title, [*facts, f1], headline, item.raw_snippet, item.raw_body)
-    body = _strip_read_site_cta_suffix(body)
-    if body:
-        lines.append(_html(body))
-    source = _source_link(item)
-    if source:
-        lines.append(source)
-    lines.append(TOPNEWS_FOOTER)
+    lines.extend(_format_news_body_blocks(item, title, [*facts, f1], headline))
+    lines.append(_news_footer_line(item))
     return lines

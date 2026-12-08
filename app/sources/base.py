@@ -9,10 +9,10 @@ from typing import Any
 import requests
 import structlog
 from bs4 import BeautifulSoup
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.models import RawItem
-from app.utils.dates import parse_date
+from app.utils.dates import extract_date_from_url, parse_date
 from app.utils.text import compact_whitespace
 from app.utils.urls import absolute_url, is_probable_image_url
 
@@ -28,6 +28,12 @@ class SourceConfig:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def _is_retryable_http_error(exc: BaseException) -> bool:
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code in {408, 429, 500, 502, 503, 504}
+    return isinstance(exc, (requests.Timeout, requests.ConnectionError))
+
+
 class BaseSource(ABC):
     def __init__(self, config: SourceConfig, timeout: int = 15, user_agent: str = "UAStarsMoneyBot/1.0"):
         self.config = config
@@ -41,7 +47,12 @@ class BaseSource(ABC):
     def fetch_items(self) -> list[RawItem]:
         raise NotImplementedError
 
-    @retry(wait=wait_exponential(multiplier=1, min=1, max=8), stop=stop_after_attempt(3))
+    @retry(
+        retry=retry_if_exception(_is_retryable_http_error),
+        wait=wait_exponential(multiplier=1, min=1, max=4),
+        stop=stop_after_attempt(3),
+        reraise=True,
+    )
     def get(self, url: str) -> requests.Response:
         response = self.session.get(url, timeout=self.timeout)
         response.raise_for_status()
@@ -133,9 +144,11 @@ class BaseSource(ABC):
             'meta[property="og:article:published_time"]',
             'meta[name="pubdate"]',
             'meta[name="publishdate"]',
+            'meta[name="DC.date.issued"]',
             'meta[name="date"]',
             'meta[itemprop="datePublished"]',
             "time[datetime]",
+            "time",
         )
         for selector in meta_selectors:
             selected = soup.select_one(selector)
@@ -150,6 +163,29 @@ class BaseSource(ABC):
             if parsed:
                 return parsed
         return None
+
+    def extract_lead_paragraphs(self, soup: BeautifulSoup, max_paragraphs: int = 2) -> str:
+        paragraphs: list[str] = []
+        for container_selector in ("article", "main", ".post_text", ".article__text", ".article-body", ".entry-content"):
+            container = soup.select_one(container_selector)
+            if not container:
+                continue
+            for p in container.select("p"):
+                text = compact_whitespace(p.get_text(" ", strip=True))
+                if len(text) < 45:
+                    continue
+                lowered = text.casefold()
+                if any(
+                    junk in lowered
+                    for junk in ("підписуйтесь", "читайте також", "слідкуйте за нами", "телеграм", "telegram", "cookie")
+                ):
+                    continue
+                paragraphs.append(text)
+                if len(paragraphs) >= max_paragraphs:
+                    return " ".join(paragraphs)
+            if paragraphs:
+                return " ".join(paragraphs)
+        return ""
 
     def _published_at_from_json_ld(self, value: str) -> datetime | None:
         try:
@@ -179,9 +215,12 @@ class BaseSource(ABC):
             self.metadata_fetch_failures += 1
             log.warning("article_metadata_fetch_failed", source=self.config.name, url=url, error=str(exc))
             return {}
-        published_at = self.extract_meta_published_at(soup)
+        published_at = self.extract_meta_published_at(soup) or extract_date_from_url(url)
         image_url = self.extract_meta_image_url(soup, url)
         description = self.extract_meta_description(soup)
+        lead = self.extract_lead_paragraphs(soup)
+        if lead and (not description or len(description) < 80):
+            description = f"{description} {lead}".strip() if description and description.casefold() not in lead.casefold() else lead
         return {"published_at": published_at, "image_url": image_url, "description": description}
 
     def extract_page_image_url(self, url: str) -> str:

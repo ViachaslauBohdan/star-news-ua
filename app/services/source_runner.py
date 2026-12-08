@@ -121,7 +121,7 @@ class SourceRunner:
         self.settings = settings
         self.db = db
         self.extractor = Extractor()
-        self.dedup = DedupService(db, fuzzy_threshold=settings.fuzzy_dup_threshold)
+        self.dedup = DedupService(db, fuzzy_threshold=settings.fuzzy_dup_threshold, use_similarity_cache=True)
         self.rewriter = RewriteService(
             language=settings.app_language,
             enable_openai=settings.enable_openai,
@@ -131,6 +131,7 @@ class SourceRunner:
         )
         self.publisher = Publisher(settings, db)
         self._last_published_at: datetime | None = None
+        self._source_catalog: dict[str, dict] = {}
 
     def _effective_publish_delay_seconds(self) -> int:
         return self.settings.delayed_publish_seconds
@@ -139,6 +140,13 @@ class SourceRunner:
         run_id = self.db.create_run()
         stats = RunStats()
         try:
+            self.dedup.reset_cache()
+            expired_stale = self.db.expire_stale_ready_items(
+                self.settings.max_item_age_hours,
+                require_published_at=self.settings.require_published_at_for_freshness,
+            )
+            if expired_stale:
+                stats.note(f"expired_stale:{expired_stale}")
             requeued_failed = self.db.requeue_failed_items()
             if requeued_failed:
                 stats.note(f"requeued_failed:{requeued_failed}")
@@ -150,8 +158,6 @@ class SourceRunner:
             )
             sources = self._build_sources()
             stats.scanned_sources = len(sources)
-            if publish_queue:
-                await self._publish_ready_queue(stats)
             source_results = await self._fetch_sources(sources)
             for source, raw_items, fetch_error, metadata_failures, duration_ms in source_results:
                 source_stats = stats.source(source.config.name)
@@ -169,8 +175,9 @@ class SourceRunner:
                     metadata_fetch_failures=metadata_failures,
                     duration_ms=duration_ms,
                 )
+                enrich_budget = [6]
                 for raw in raw_items:
-                    await self._handle_item(raw, relevance, stats)
+                    await self._handle_item(raw, relevance, stats, source=source, enrich_budget=enrich_budget)
             if publish_queue:
                 await self._publish_ready_queue(stats)
         except Exception as exc:
@@ -241,13 +248,59 @@ class SourceRunner:
         return await asyncio.gather(*(fetch(source) for source in sources))
 
     async def publish_ready_once(self) -> int:
+        return await self.publish_ready(max_items=1)
+
+    async def publish_ready(self, max_items: int | None = None) -> int:
         stats = RunStats()
-        await self._publish_ready_queue(stats, max_items=1)
+        effective_max = max_items if max_items is not None else max(self.settings.max_publish_per_run or 1, 1)
+        self.db.expire_stale_ready_items(
+            self.settings.max_item_age_hours,
+            require_published_at=self.settings.require_published_at_for_freshness,
+        )
+        await self._publish_ready_queue(stats, max_items=effective_max)
         return stats.published_count
 
-    async def _handle_item(self, raw: RawItem, relevance: RelevanceEngine, stats: RunStats) -> None:
-        source_id = self.db.source_id_by_name(raw.source_name)
-        source_meta = self.db.source_metadata_by_name(raw.source_name) or {}
+    async def _enrich_raw_item_if_needed(self, raw: RawItem, source, enrich_budget: list[int] | None) -> None:
+        if source is None or enrich_budget is None or enrich_budget[0] <= 0:
+            return
+        if not hasattr(source, "extract_page_metadata"):
+            return
+        if raw.metadata.get("source_kind") == "ticket":
+            return
+        needs_date = raw.published_at is None
+        needs_image = not (raw.metadata.get("image_url") or raw.metadata.get("imageUrl"))
+        needs_snippet = len((raw.snippet or "").strip()) < 80
+        if not (needs_date or needs_image or needs_snippet):
+            return
+        enrich_budget[0] -= 1
+        metadata = await asyncio.to_thread(source.extract_page_metadata, raw.url)
+        if not isinstance(metadata, dict):
+            return
+        if needs_date and metadata.get("published_at"):
+            raw.published_at = metadata["published_at"]
+        if needs_image and metadata.get("image_url"):
+            raw.metadata["image_url"] = metadata["image_url"]
+        if needs_snippet and metadata.get("description"):
+            desc = str(metadata["description"]).strip()
+            if len(desc) > len((raw.snippet or "").strip()):
+                raw.snippet = desc
+
+    async def _handle_item(
+        self,
+        raw: RawItem,
+        relevance: RelevanceEngine,
+        stats: RunStats,
+        *,
+        source=None,
+        enrich_budget: list[int] | None = None,
+    ) -> None:
+        cached_source = self._source_catalog.get(raw.source_name)
+        if cached_source is not None:
+            source_id = int(cached_source["id"]) if cached_source.get("id") is not None else None
+            source_meta = cached_source
+        else:
+            source_id = self.db.source_id_by_name(raw.source_name)
+            source_meta = self.db.source_metadata_by_name(raw.source_name) or {}
         raw.metadata.update(
             {
                 "source_priority": source_meta.get("priority", 50),
@@ -266,13 +319,18 @@ class SourceRunner:
         stats.relevant_count += 1
         source_stats.relevant += 1
         normalized = self.extractor.normalize(raw, source_id, result)
-        if self._is_too_old_for_publishing(normalized):
+        if normalized.published_at is not None and self._is_too_old_for_publishing(normalized):
             self.db.insert_discovered_item(normalized, status=ItemStatus.IRRELEVANT)
             source_stats.too_old += 1
             stats.note(f"too_old:{raw.source_name}:{raw.url}")
             return
         duplicate = self.dedup.check_duplicate(normalized)
         if duplicate.reason and duplicate.reason.startswith("retry:") and duplicate.duplicate_group_id:
+            if self._is_too_old_for_publishing(normalized):
+                self.db.mark_item_status(duplicate.duplicate_group_id, ItemStatus.IRRELEVANT)
+                source_stats.too_old += 1
+                stats.note(f"too_old_retry:{raw.source_name}:{raw.url}")
+                return
             self.db.mark_item_status(duplicate.duplicate_group_id, ItemStatus.READY)
             source_stats.retry += 1
             source_stats.queued += 1
@@ -288,12 +346,21 @@ class SourceRunner:
                 return
             return
 
+        await self._enrich_raw_item_if_needed(raw, source, enrich_budget)
+        normalized = self.extractor.normalize(raw, source_id, result)
+        if self._is_too_old_for_publishing(normalized):
+            self.db.insert_discovered_item(normalized, status=ItemStatus.IRRELEVANT)
+            source_stats.too_old += 1
+            stats.note(f"too_old:{raw.source_name}:{raw.url}")
+            return
+
         item_id = self.db.insert_discovered_item(normalized, status=ItemStatus.READY)
         if item_id is None:
             item_id = self.db.reactivate_irrelevant_item(normalized, status=ItemStatus.READY)
             if item_id is None:
                 return
             stats.note(f"reactivated_previously_irrelevant:{raw.source_name}:{raw.url}")
+        self.dedup.record_seen(item_id, normalized.title, normalized.similarity_key)
         source_stats.queued += 1
         stats.note(f"queued_for_publish:{raw.source_name}:{raw.url}")
 
@@ -312,8 +379,20 @@ class SourceRunner:
             candidates = self.db.ready_items_for_publish(limit=max(wave_size * 20, 100))
             if not candidates:
                 break
-            selected = candidates[:wave_size]
-            for item_id, item in selected:
+            fresh_candidates: list[tuple[int, object]] = []
+            for item_id, item in candidates:
+                if self._is_too_old_for_publishing(item):
+                    self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
+                    stats.note(f"expired_before_publish:{item.source_name}:{item.url}")
+                    continue
+                fresh_candidates.append((item_id, item))
+                if len(fresh_candidates) >= wave_size:
+                    break
+            if not fresh_candidates:
+                if single_pass:
+                    break
+                continue
+            for item_id, item in fresh_candidates:
                 stats.note(f"publishing_queued:{item.source_name}:{item.url}")
                 await self._rewrite_and_publish(item_id, item, stats)
                 attempted += 1
@@ -423,7 +502,8 @@ class SourceRunner:
             self._last_published_at = datetime.now(UTC)
 
     def _build_sources(self):
-        configured = {row["name"]: row for row in self.db.get_enabled_sources()}
+        configured = {row["name"]: dict(row) for row in self.db.get_enabled_sources()}
+        self._source_catalog = configured
         named_factories = {
             "TSN Glamur": tsn.make_source,
             "UNIAN Lite Stars": unian.make_source,

@@ -21,7 +21,11 @@ from app.prompts import (
     STARS_SHOTS_UK,
 )
 from app.services.news_format import (
+    _clean_source_headline,
+    _extract_quote,
+    _headline_candidate,
     _short_line as news_short_line,
+    _supporting_detail_lines,
     build_news_blocks,
     build_urgent_news_lines,
     news_hashtag_for_category,
@@ -231,7 +235,7 @@ class RewriteService:
             return "💸"
         if category == "concerts" or any(word in lowered for word in ("концерт", "гастрол", "квитк", "сцена")):
             return "🔥"
-        if any(word in lowered for word in ("фото", "схуд", "фігур", "образ", "прес", "змінилась")):
+        if any(word in lowered for word in ("фото", "схуд", "фігур", "образ", "прес", "змінилась", "сукн", "лук", "вбран")):
             return "😳"
         return "👀"
 
@@ -398,15 +402,71 @@ class RewriteService:
     ) -> str:
         icon = self._stars_icon(category, f"{entity} {event} {fact_block}")
         headline = self._star_html_headline(entity, event, category)
-        lines = [f"{icon}<b>{self._html(headline)}</b>"]
-        body = self._star_compact_body(event, fact_block, context, consequence, category)
-        if body:
-            lines.append(self._html(body))
+        lines = [f"{icon} <b>{self._html(headline)}</b>"]
+        if self._is_ticket_listing(item):
+            ticket_body = self._ticket_event_body(item)
+            if ticket_body:
+                lines.append(self._html(ticket_body))
+        else:
+            body_blocks = self._star_body_blocks(item, headline, event, fact_block, context, consequence, category)
+            lines.extend(body_blocks)
         source = self._html_source_link(item)
-        if source:
-            lines.append(source)
-        lines.append('<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>')
+        brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
+        lines.append(f"{source} · {brand}" if source else brand)
         return self._finalize_lines(lines)
+
+    def _star_body_blocks(
+        self,
+        item: NormalizedItem,
+        headline: str,
+        event: str,
+        fact_block: str,
+        context: str,
+        consequence: str,
+        category: str,
+    ) -> list[str]:
+        fact_candidates = [
+            self._clean_text(line).strip()
+            for line in fact_block.splitlines()
+            if line.strip() and not self._is_generic_star_line(line)
+        ]
+        details = _supporting_detail_lines(
+            item.title,
+            fact_candidates,
+            headline,
+            item.raw_snippet,
+            item.raw_body,
+            max_lines=2,
+        )
+        details = [d for d in details if not self._is_generic_star_line(d)]
+        quote = _extract_quote(f"{item.raw_snippet or ''} {item.raw_body or ''}")
+
+        blocks: list[str] = []
+        if len(details) >= 2:
+            if quote:
+                non_quote = [d for d in details if quote.casefold() not in d.casefold()]
+                if non_quote:
+                    blocks.append(self._html(non_quote[0]))
+                blocks.append(f"<blockquote>«{self._html(quote)}»</blockquote>")
+            else:
+                blocks.append("\n".join(f"▪️ {self._html(d)}" for d in details))
+            return blocks
+        if len(details) == 1:
+            if quote and quote.casefold() in details[0].casefold():
+                blocks.append(f"<blockquote>«{self._html(quote)}»</blockquote>")
+            else:
+                blocks.append(self._html(details[0]))
+                if quote:
+                    blocks.append(f"<blockquote>«{self._html(quote)}»</blockquote>")
+            return blocks
+        if quote:
+            blocks.append(f"<blockquote>«{self._html(quote)}»</blockquote>")
+            return blocks
+
+        fallback = self._star_compact_body(event, fact_block, context, consequence, category)
+        if fallback:
+            blocks.append(self._html(fallback))
+        return blocks
 
     def _star_html_headline(self, entity: str, event: str, category: str) -> str:
         if category == "scandal":
@@ -443,6 +503,30 @@ class RewriteService:
             if line and not self._is_generic_star_line(line) and self._word_overlap_ratio(line, event) < 0.5:
                 return self._drop_trailing_period(truncate(line, 150))
         return ""
+
+    def _is_ticket_listing(self, item: NormalizedItem) -> bool:
+        return "source_kind=ticket" in (item.raw_body or "")
+
+    def _ticket_event_body(self, item: NormalizedItem) -> str:
+        labels: dict[str, str] = {}
+        for part in (item.raw_snippet or "").split("·"):
+            key, separator, value = part.partition(":")
+            if separator:
+                labels[key.strip().casefold()] = self._clean_text(value)
+
+        rows: list[str] = []
+        date = labels.get("дата")
+        if date:
+            rows.append(f"📅 {date}")
+        city = labels.get("місто")
+        venue = labels.get("місце")
+        location = " · ".join(value for value in (city, venue) if value)
+        if location:
+            rows.append(f"📍 {location}")
+        price = labels.get("квитки")
+        if price:
+            rows.append(f"🎟 {price}")
+        return "\n".join(rows)
 
     def _drop_trailing_period(self, value: str) -> str:
         out = (value or "").rstrip()
@@ -594,7 +678,7 @@ class RewriteService:
         return f"Джерело для перевірки: {truncate(source, 70)}, оригінальний лінк нижче у пості."
 
     def _star_event(self, item: NormalizedItem, entity: str) -> str:
-        title = self._clean_headline(item.title)
+        title = _clean_source_headline(self._clean_headline(item.title))
         event = self._strip_leading_date(title)
         event = self._remove_entity_prefix(event, entity)
         event = event.strip(" .—-:|")
@@ -602,7 +686,9 @@ class RewriteService:
             fl = self._fact_lines(item, max_lines=1, for_stars=True)
             if fl:
                 event = self._remove_entity_prefix(fl[0], entity).strip(" .—-:|")
-        return truncate(event or "нова подія у шоу-бізнесі", 92)
+        if self._is_ticket_listing(item) or item.category == "concerts":
+            return truncate(event or "нова подія у шоу-бізнесі", 92)
+        return _headline_candidate(event or "нова подія у шоу-бізнесі", 92) or truncate(event or "нова подія у шоу-бізнесі", 92)
 
     def _word_overlap_ratio(self, a: str, b: str) -> float:
         wa = set(re.findall(r"[\w''-]+", a.casefold()))

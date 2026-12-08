@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -30,21 +31,43 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.database_url = database_url.strip()
         self.is_postgres = bool(self.database_url)
+        self._lock = threading.RLock()
+        self._pg_conn: Any = None
         if self.is_postgres and psycopg is None:
             raise RuntimeError("DATABASE_URL is set but psycopg is not installed")
+
+    def close(self) -> None:
+        with self._lock:
+            if self._pg_conn is not None:
+                try:
+                    self._pg_conn.close()
+                except Exception:
+                    pass
+                self._pg_conn = None
+
+    def _get_pg_connection(self) -> Any:
+        if self._pg_conn is None or getattr(self._pg_conn, "closed", True):
+            self._pg_conn = psycopg.connect(self.database_url, row_factory=dict_row)
+        return self._pg_conn
 
     @contextmanager
     def connect(self) -> Iterator[Any]:
         if self.is_postgres:
-            conn = psycopg.connect(self.database_url, row_factory=dict_row)
-            try:
-                yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+            with self._lock:
+                conn = self._get_pg_connection()
+                try:
+                    yield conn
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        self._pg_conn = None
+                    raise
             return
 
         conn = sqlite3.connect(self.path)
@@ -460,6 +483,7 @@ class Database:
                             relevance_score, relevance_explanation, is_primary_story, duplicate_group_id,
                             status, created_at
                         ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (fingerprint) DO NOTHING
                         RETURNING id
                         """,
                         (
@@ -630,6 +654,81 @@ class Database:
             )
             return int(cur.rowcount or 0)
 
+    def expire_stale_ready_items(
+        self,
+        max_age_hours: float,
+        *,
+        require_published_at: bool = False,
+        now: datetime | None = None,
+    ) -> int:
+        if max_age_hours <= 0:
+            return 0
+        reference_now = (now or datetime.now(UTC)).astimezone(UTC)
+        cutoff = reference_now - timedelta(hours=max_age_hours)
+        with self.connect() as conn:
+            if self.is_postgres:
+                rows = conn.execute(
+                    """
+                    SELECT id, published_at, created_at, category
+                    FROM discovered_items
+                    WHERE status IN (%s, %s)
+                    """,
+                    (ItemStatus.READY.value, ItemStatus.FAILED.value),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, published_at, created_at, category
+                    FROM discovered_items
+                    WHERE status IN (?, ?)
+                    """,
+                    (ItemStatus.READY.value, ItemStatus.FAILED.value),
+                ).fetchall()
+
+            stale_ids: list[int] = []
+            for row in rows:
+                if row["category"] == "concerts":
+                    continue
+                raw_pub = row["published_at"]
+                raw_created = row["created_at"]
+                if not raw_pub:
+                    if require_published_at:
+                        stale_ids.append(int(row["id"]))
+                        continue
+                    timestamp_raw = raw_created
+                else:
+                    timestamp_raw = raw_pub
+                if not timestamp_raw:
+                    stale_ids.append(int(row["id"]))
+                    continue
+                try:
+                    parsed = datetime.fromisoformat(str(timestamp_raw).replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=UTC)
+                    else:
+                        parsed = parsed.astimezone(UTC)
+                except ValueError:
+                    stale_ids.append(int(row["id"]))
+                    continue
+                if parsed < cutoff:
+                    stale_ids.append(int(row["id"]))
+
+            if not stale_ids:
+                return 0
+
+            if self.is_postgres:
+                cur = conn.execute(
+                    "UPDATE discovered_items SET status = %s WHERE id = ANY(%s)",
+                    (ItemStatus.IRRELEVANT.value, stale_ids),
+                )
+                return int(cur.rowcount or len(stale_ids))
+            placeholders = ", ".join(["?"] * len(stale_ids))
+            cur = conn.execute(
+                f"UPDATE discovered_items SET status = ? WHERE id IN ({placeholders})",
+                [ItemStatus.IRRELEVANT.value, *stale_ids],
+            )
+            return int(cur.rowcount or len(stale_ids))
+
     def ready_items_for_publish(self, limit: int = 50) -> list[tuple[int, NormalizedItem]]:
         with self.connect() as conn:
             if self.is_postgres:
@@ -640,7 +739,7 @@ class Database:
                     LEFT JOIN sources s ON s.id = di.source_id
                     LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
                     WHERE di.status = %s AND pp.id IS NULL
-                    ORDER BY di.id ASC
+                    ORDER BY COALESCE(di.published_at, di.created_at) DESC, di.id DESC
                     LIMIT %s
                     """,
                     (ItemStatus.READY.value, limit),
@@ -653,7 +752,7 @@ class Database:
                     LEFT JOIN sources s ON s.id = di.source_id
                     LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
                     WHERE di.status = ? AND pp.id IS NULL
-                    ORDER BY di.id ASC
+                    ORDER BY COALESCE(di.published_at, di.created_at) DESC, di.id DESC
                     LIMIT ?
                     """,
                     (ItemStatus.READY.value, limit),
@@ -690,6 +789,72 @@ class Database:
             )
             out.append((int(row["id"]), item))
         return out
+
+    def lookup_item_by_fingerprint(self, fingerprint: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            if self.is_postgres:
+                row = conn.execute(
+                    """
+                    SELECT di.id, di.status, (pp.id IS NOT NULL) AS already_published
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    WHERE di.fingerprint = %s
+                    LIMIT 1
+                    """,
+                    (fingerprint,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT di.id, di.status, (pp.id IS NOT NULL) AS already_published
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    WHERE di.fingerprint = ?
+                    LIMIT 1
+                    """,
+                    (fingerprint,),
+                ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": int(row["id"]),
+            "status": str(row["status"]),
+            "already_published": bool(row["already_published"]),
+        }
+
+    def lookup_item_by_canonical_url(self, canonical_url: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            if self.is_postgres:
+                row = conn.execute(
+                    """
+                    SELECT di.id, di.status, (pp.id IS NOT NULL) AS already_published
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    WHERE di.canonical_url = %s
+                    ORDER BY di.id DESC
+                    LIMIT 1
+                    """,
+                    (canonical_url,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT di.id, di.status, (pp.id IS NOT NULL) AS already_published
+                    FROM discovered_items di
+                    LEFT JOIN published_posts pp ON pp.discovered_item_id = di.id
+                    WHERE di.canonical_url = ?
+                    ORDER BY di.id DESC
+                    LIMIT 1
+                    """,
+                    (canonical_url,),
+                ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": int(row["id"]),
+            "status": str(row["status"]),
+            "already_published": bool(row["already_published"]),
+        }
 
     def fingerprint_exists(self, fingerprint: str) -> bool:
         with self.connect() as conn:

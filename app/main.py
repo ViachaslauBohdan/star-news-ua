@@ -18,7 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--env-file", default=None, help="Optional env overlay, for example .env.news")
     parser.add_argument(
         "command",
-        choices=["init-db", "scan-once", "scan-only", "publish-one", "run", "summary", "source-health"],
+        choices=["init-db", "scan-once", "scan-only", "publish-one", "publish-ready", "run", "summary", "source-health"],
         nargs="?",
         default="scan-once",
     )
@@ -54,54 +54,65 @@ async def async_main() -> None:
     settings = get_settings(args.env_file)
     configure_logging(settings.log_level)
     db = Database(settings.db_path, database_url=settings.database_url)
-    db.migrate()
-    db.seed_defaults(settings.app_profile, enable_telethon_sources=settings.enable_telethon_sources)
+    try:
+        db.migrate()
+        db.seed_defaults(settings.app_profile, enable_telethon_sources=settings.enable_telethon_sources)
 
-    if args.command == "init-db":
-        print(f"Database initialized at {settings.db_path}")
-        return
-    if args.command == "summary":
-        print(json.dumps(AnalyticsService(db).summary(), ensure_ascii=False, indent=2))
-        return
-    if args.command == "source-health":
-        print(json.dumps(db.recent_source_health(args.limit), ensure_ascii=False, indent=2))
-        return
-    if args.command == "run":
-        acquired, lock_file, lock_path = _acquire_run_lock(settings)
-        if not acquired:
-            print(f"Run already active for this profile. Lock: {lock_path}")
+        if args.command == "init-db":
+            print(f"Database initialized at {settings.db_path}")
             return
-        try:
-            await run_forever(settings, db)
-        finally:
-            if lock_file is not None:
-                lock_file.close()
-        return
+        if args.command == "summary":
+            print(json.dumps(AnalyticsService(db).summary(), ensure_ascii=False, indent=2))
+            return
+        if args.command == "source-health":
+            print(json.dumps(db.recent_source_health(args.limit), ensure_ascii=False, indent=2))
+            return
+        if args.command == "run":
+            acquired, lock_file, lock_path = _acquire_run_lock(settings)
+            if not acquired:
+                print(f"Run already active for this profile. Lock: {lock_path}")
+                return
+            try:
+                await run_forever(settings, db)
+            finally:
+                if lock_file is not None:
+                    lock_file.close()
+            return
 
-    if args.command == "publish-one":
-        db.requeue_failed_items()
-        runner = SourceRunner(settings, db)
-        published = await runner.publish_ready_once()
-        print(json.dumps({"published_count": published}, ensure_ascii=False))
-        return
+        if args.command in {"publish-one", "publish-ready"}:
+            expired = db.expire_stale_ready_items(
+                settings.max_item_age_hours,
+                require_published_at=settings.require_published_at_for_freshness,
+            )
+            db.requeue_failed_items()
+            runner = SourceRunner(settings, db)
+            published = (
+                await runner.publish_ready_once()
+                if args.command == "publish-one"
+                else await runner.publish_ready()
+            )
+            print(json.dumps({"published_count": published, "expired_stale": expired}, ensure_ascii=False))
+            return
 
-    stats = await SourceRunner(settings, db).run_once(publish_queue=args.command != "scan-only")
-    print(
-        json.dumps(
-            {
-                "scanned_sources": stats.scanned_sources,
-                "discovered_count": stats.discovered_count,
-                "relevant_count": stats.relevant_count,
-                "published_count": stats.published_count,
-                "error_count": stats.error_count,
-                "source_failure_count": stats.source_failure_count,
-                "notes": stats.notes or [],
-                "source_breakdown": stats.source_breakdown_dict(),
-            },
-            ensure_ascii=False,
-            indent=2,
+        stats = await SourceRunner(settings, db).run_once(publish_queue=args.command != "scan-only")
+        print(
+            json.dumps(
+                {
+                    "scanned_sources": stats.scanned_sources,
+                    "discovered_count": stats.discovered_count,
+                    "relevant_count": stats.relevant_count,
+                    "published_count": stats.published_count,
+                    "error_count": stats.error_count,
+                    "source_failure_count": stats.source_failure_count,
+                    "notes": stats.notes or [],
+                    "source_breakdown": stats.source_breakdown_dict(),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
         )
-    )
+    finally:
+        db.close()
 
 
 def main() -> None:

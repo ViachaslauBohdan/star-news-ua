@@ -73,7 +73,7 @@ def test_news_fallback_does_not_repeat_title_three_times() -> None:
     post = render(item)
 
     assert post.count(title) == 1
-    assert post.startswith("❗️<b>")
+    assert post.startswith("🇺🇦 <b>")
     assert "</b>" in post.splitlines()[0]
     assert "🔗 Джерело" not in post
     assert '<b><a href="https://t.me/topnewsuaUKR">TOPNEWS UA</a></b>' in post
@@ -196,7 +196,6 @@ def test_ukraine_news_uses_complete_lines_without_ellipsis() -> None:
     assert "…" not in post
     assert not lines[0].rstrip("</b>").endswith("конструкти")
     assert not lines[1].endswith("че.")
-    assert not lines[1].endswith(".")
     assert "Більше в джерелі:" in post
 
 
@@ -316,7 +315,7 @@ def test_stars_post_uses_stars_template() -> None:
     post = render_stars(item)
     content_lines = [line for line in post.splitlines() if line.strip()]
 
-    assert post.startswith("😳<b>KAZKA: Олександра Заріцька показала результат схуднення</b>")
+    assert post.startswith("😳 <b>KAZKA: Олександра Заріцька показала результат схуднення</b>")
     assert "💬" not in post
     assert '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>' in post
     assert 'Більше в джерелі: <a href="https://example.com/kazka">UNIAN Lite Stars</a>' in post
@@ -364,7 +363,7 @@ def test_stars_post_uses_concert_event_in_first_line() -> None:
     post = render_stars(item)
     first_line = post.splitlines()[0]
 
-    assert first_line.startswith("🔥<b>Без Обмежень:")
+    assert first_line.startswith("🔥 <b>Без Обмежень:")
     assert "23 травня" in first_line
     assert "Київ" in post
 
@@ -393,7 +392,7 @@ def test_stars_llm_json_builds_template_and_sets_image_query() -> None:
     r = svc._rewrite_result_from_stars_json(payload, item)
     assert r is not None
     assert r.image_query == "Надя Дорофєєва концерт сцена"
-    assert "👀<b>Надя Дорофєєва" in r.text
+    assert "👀 <b>Надя Дорофєєва" in r.text
     assert "<b>" in r.text
     assert "💬" not in r.text
     assert '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>' in r.text
@@ -442,10 +441,57 @@ def test_stars_post_empty_snippet_has_no_title_meta_fact_line() -> None:
 
     post = render_stars(item)
 
-    assert post.startswith("👀<b>Test Star:")
+    assert post.startswith("👀 <b>Test Star:")
     assert "інфопривід у заголовку" not in post.casefold()
     assert "Більше в джерелі:" in post
     assert "#зірки" not in post
+
+
+def test_news_post_renders_bullets_and_quote_block_cleanly() -> None:
+    item = NormalizedItem(
+        source_name="Ukrainska Pravda",
+        title="12:51 🚨 Україна та союзники погодили новий оборонний пакет (фото)",
+        url="https://example.com/defense",
+        canonical_url="https://example.com/defense",
+        raw_snippet=(
+            "Угода передбачає постачання засобів ППО вже цього місяця. "
+            "«Ми значно посилюємо захист неба над ключовими містами», — заявив міністр."
+        ),
+        matched_entities=[],
+        category="war",
+        fingerprint="quote-1",
+        similarity_key="defense package",
+    )
+
+    post = render(item)
+
+    assert "12:51" not in post
+    assert "(фото)" not in post
+    assert post.startswith("❗️ <b>Україна та союзники погодили новий оборонний пакет</b>")
+    assert "<blockquote>" in post
+    assert "Більше в джерелі:" in post
+    assert "TOPNEWS UA" in post
+
+
+def test_stars_post_strips_duplicate_leading_emoji_and_dangling_tail() -> None:
+    item = NormalizedItem(
+        source_name="Tabloid Pravda",
+        title="👀 Леся Нікітюк показала сукню, яка вразила підписників у соцмережах (фото)",
+        url="https://example.com/lesia",
+        canonical_url="https://example.com/lesia",
+        raw_snippet="Телеведуча поділилася кадрами зі зйомок нового шоу. Підписники засипали її компліментами в коментарях.",
+        matched_entities=["Lesia Nikitiuk"],
+        category="lifestyle",
+        fingerprint="lesia-1",
+        similarity_key="lesia dress",
+    )
+
+    post = render_stars(item)
+
+    assert "👀👀" not in post
+    assert post.startswith("😳 <b>Леся Нікітюк:")
+    assert "(фото)" not in post
+    assert "▪️" in post
 
 
 def test_rewrite_removes_image_metadata_markers_from_post_text() -> None:

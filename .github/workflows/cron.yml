@@ -30,11 +30,12 @@ jobs:
       PREVIEW_MODE: "false"
       ENABLE_OPENAI: "false"
       DELAYED_PUBLISH_SECONDS: "0"
-      MAX_PUBLISH_PER_RUN: "1"
-      MAX_ITEM_AGE_HOURS: "24"
+      MAX_PUBLISH_PER_RUN: "2"
+      MAX_ITEM_AGE_HOURS: "4"
+      REQUIRE_PUBLISHED_AT_FOR_FRESHNESS: "true"
       RELEVANCE_THRESHOLD: "60"
       FUZZY_DUP_THRESHOLD: "88"
-      SOURCE_FETCH_CONCURRENCY: "4"
+      SOURCE_FETCH_CONCURRENCY: "8"
       LOG_LEVEL: INFO
     steps:
       - name: Checkout
@@ -44,6 +45,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
@@ -51,11 +53,11 @@ jobs:
       - name: Initialize persistent database
         run: python -m app.main init-db
 
-      - name: Publish oldest queued post
-        run: python -m app.main publish-one
-
-      - name: Scan sources and append new stories
+      - name: Scan sources and queue fresh stories
         run: python -m app.main scan-only
+
+      - name: Publish newest fresh posts
+        run: python -m app.main publish-ready
 
   scan-news:
     name: Scan and publish TOPNEWS UA
@@ -79,11 +81,12 @@ jobs:
       ENABLE_OPENAI: "false"
       ENABLE_TELETHON_SOURCES: "true"
       DELAYED_PUBLISH_SECONDS: "0"
-      MAX_PUBLISH_PER_RUN: "1"
-      MAX_ITEM_AGE_HOURS: "6"
+      MAX_PUBLISH_PER_RUN: "2"
+      MAX_ITEM_AGE_HOURS: "2"
+      REQUIRE_PUBLISHED_AT_FOR_FRESHNESS: "true"
       RELEVANCE_THRESHOLD: "60"
       FUZZY_DUP_THRESHOLD: "90"
-      SOURCE_FETCH_CONCURRENCY: "4"
+      SOURCE_FETCH_CONCURRENCY: "8"
       LOG_LEVEL: INFO
     steps:
       - name: Checkout
@@ -93,6 +96,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
@@ -100,8 +104,8 @@ jobs:
       - name: Initialize persistent database
         run: python -m app.main init-db
 
-      - name: Publish oldest queued post
-        run: python -m app.main publish-one
-
-      - name: Scan sources and append new stories
+      - name: Scan sources and queue fresh stories
         run: python -m app.main scan-only
+
+      - name: Publish newest fresh posts
+        run: python -m app.main publish-ready

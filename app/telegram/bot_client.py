@@ -34,7 +34,7 @@ class TelegramBotClient:
 
         reply_markup = None
         if source_url:
-            reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("Більше в джерелі", url=source_url)]])
+            reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("Більше в джерелі ↗️", url=source_url)]])
 
         if image_url:
             try:
@@ -133,6 +133,17 @@ class TelegramBotClient:
     def _photo_caption(self, text: str, source_url: str | None = None) -> str:
         if len(text) <= 1024:
             return text
-        suffix = f'\n\n<a href="{source_url}">Більше в джерелі</a>' if source_url else ""
+        blocks = [b.strip() for b in text.split("\n\n") if b.strip()]
+        if len(blocks) >= 2:
+            head = blocks[0]
+            footer = blocks[-1]
+            middle = blocks[1:-1]
+            while middle and len("\n\n".join([head, *middle, footer])) > 1024:
+                middle.pop()
+            candidate = "\n\n".join([head, *middle, footer])
+            if len(candidate) <= 1024:
+                return candidate
+        plain = _plain_text_fallback(text)
+        suffix = f'\n\n<a href="{html_lib.escape(source_url, quote=True)}">Більше в джерелі</a>' if source_url else ""
         limit = 1024 - len(suffix) - 3
-        return text[: max(limit, 0)].rstrip() + "..." + suffix
+        return html_lib.escape(plain[: max(limit, 0)].rstrip(), quote=False) + "..." + suffix
