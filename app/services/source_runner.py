@@ -278,7 +278,11 @@ class SourceRunner:
                         continue
                     item_id = self.db.insert_discovered_item(normalized, status=ItemStatus.READY)
                     if item_id is None:
-                        item_id = self.db.reactivate_irrelevant_item(normalized, status=ItemStatus.READY)
+                        try:
+                            item_id = self.db.reactivate_irrelevant_item(normalized, status=ItemStatus.READY)
+                        except Exception as exc:  # one bad row must not abort the whole run
+                            log.warning("reactivate_failed", source=raw.source_name, url=raw.url, error=str(exc))
+                            item_id = None
                         if item_id is None:
                             continue
                         stats.note(f"reactivated_previously_irrelevant:{raw.source_name}:{raw.url}")
@@ -498,7 +502,11 @@ class SourceRunner:
 
         item_id = self.db.insert_discovered_item(normalized, status=ItemStatus.READY)
         if item_id is None:
-            item_id = self.db.reactivate_irrelevant_item(normalized, status=ItemStatus.READY)
+            try:
+                item_id = self.db.reactivate_irrelevant_item(normalized, status=ItemStatus.READY)
+            except Exception as exc:  # one bad row must not abort the whole run
+                log.warning("reactivate_failed", source=raw.source_name, url=raw.url, error=str(exc))
+                item_id = None
             if item_id is None:
                 return
             stats.note(f"reactivated_previously_irrelevant:{raw.source_name}:{raw.url}")

@@ -626,20 +626,20 @@ class Database:
                     """
                     SELECT id FROM discovered_items
                     WHERE (fingerprint = %s OR canonical_url = %s) AND status = %s
-                    ORDER BY id ASC
+                    ORDER BY CASE WHEN fingerprint = %s THEN 0 ELSE 1 END, id ASC
                     LIMIT 1
                     """,
-                    (item.fingerprint, item.canonical_url, ItemStatus.IRRELEVANT.value),
+                    (item.fingerprint, item.canonical_url, ItemStatus.IRRELEVANT.value, item.fingerprint),
                 ).fetchone()
             else:
                 row = conn.execute(
                     """
                     SELECT id FROM discovered_items
                     WHERE (fingerprint = ? OR canonical_url = ?) AND status = ?
-                    ORDER BY id ASC
+                    ORDER BY CASE WHEN fingerprint = ? THEN 0 ELSE 1 END, id ASC
                     LIMIT 1
                     """,
-                    (item.fingerprint, item.canonical_url, ItemStatus.IRRELEVANT.value),
+                    (item.fingerprint, item.canonical_url, ItemStatus.IRRELEVANT.value, item.fingerprint),
                 ).fetchone()
             if not row:
                 return None
@@ -650,7 +650,7 @@ class Database:
                     UPDATE discovered_items
                     SET source_id = %s, title = %s, url = %s, canonical_url = %s, published_at = %s,
                         raw_snippet = %s, raw_body = %s, matched_entities_json = %s, category = %s,
-                        fingerprint = %s, similarity_key = %s, primary_entity = %s, relevance_score = %s,
+                        fingerprint = CASE WHEN EXISTS (SELECT 1 FROM discovered_items o WHERE o.fingerprint = %s AND o.id <> %s) THEN discovered_items.fingerprint ELSE %s END, similarity_key = %s, primary_entity = %s, relevance_score = %s,
                         relevance_explanation = %s, is_primary_story = %s, duplicate_group_id = NULL,
                         status = %s
                     WHERE id = %s
@@ -665,6 +665,8 @@ class Database:
                         item.raw_body,
                         Json(item.matched_entities),
                         item.category,
+                        item.fingerprint,
+                        item_id,
                         item.fingerprint,
                         item.similarity_key,
                         item.primary_entity,
@@ -681,7 +683,7 @@ class Database:
                     UPDATE discovered_items
                     SET source_id = ?, title = ?, url = ?, canonical_url = ?, published_at = ?,
                         raw_snippet = ?, raw_body = ?, matched_entities_json = ?, category = ?,
-                        fingerprint = ?, similarity_key = ?, primary_entity = ?, relevance_score = ?,
+                        fingerprint = CASE WHEN EXISTS (SELECT 1 FROM discovered_items o WHERE o.fingerprint = ? AND o.id <> ?) THEN discovered_items.fingerprint ELSE ? END, similarity_key = ?, primary_entity = ?, relevance_score = ?,
                         relevance_explanation = ?, is_primary_story = ?, duplicate_group_id = NULL,
                         status = ?
                     WHERE id = ?
@@ -696,6 +698,8 @@ class Database:
                         item.raw_body,
                         json.dumps(item.matched_entities, ensure_ascii=False),
                         item.category,
+                        item.fingerprint,
+                        item_id,
                         item.fingerprint,
                         item.similarity_key,
                         item.primary_entity,

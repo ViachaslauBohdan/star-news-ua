@@ -79,6 +79,20 @@ def test_previously_irrelevant_exact_item_can_be_reactivated(tmp_path: Path) -> 
     assert reactivated_id is not None
 
 
+def test_reactivate_by_url_does_not_steal_existing_fingerprint(tmp_path: Path) -> None:
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    url = "https://example.com/story"
+    old_id = db.insert_discovered_item(make_item("Стара версія новини", url, "old-fp"), status=ItemStatus.IRRELEVANT)
+    db.insert_discovered_item(make_item("Інша новина", "https://example.com/other", "new-fp"), status=ItemStatus.READY)
+
+    # Same URL, but a fingerprint that another row already owns: must not raise a unique violation.
+    reactivated_id = db.reactivate_irrelevant_item(make_item("Оновлена новина", url, "new-fp"), status=ItemStatus.READY)
+
+    assert reactivated_id == old_id
+    assert db.item_status_by_fingerprint("old-fp") == ItemStatus.READY.value
+
+
 def test_unpublished_ready_item_can_be_retried(tmp_path: Path) -> None:
     db = Database(tmp_path / "app.db")
     db.migrate()
