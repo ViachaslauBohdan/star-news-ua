@@ -140,3 +140,36 @@ def test_check_account_survives_bad_token(tmp_path: Path) -> None:
     bad = _settings(instagram_user_id="999")
     assert InstagramMirror(bad, db, session=AccountSession()).check_account() is None
     assert db.get_channel_settings("instagram_check") == {}
+
+
+def test_quiet_hours_posts_to_instagram_only_once_per_item(tmp_path: Path) -> None:
+    import asyncio
+    from datetime import UTC, datetime
+
+    from app.models import ItemStatus
+    from app.services.source_runner import RunStats, SourceRunner
+
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    db.seed_defaults("stars")
+    settings = _settings(content_scope="stars", db_path=tmp_path / "app.db", instagram_min_interval_minutes=0)
+    item = _item().model_copy(update={
+        "published_at": datetime.now(UTC),
+        "raw_body": "image_url=https://img/x.jpg",
+        "fingerprint": "night-1",
+        "matched_entities": ["Jerry Heil"],
+    })
+    item_id = db.insert_discovered_item(item, status=ItemStatus.READY)
+    runner = SourceRunner(settings, db)
+    session = FakeSession()
+    runner.publisher.instagram.http = session
+
+    asyncio.run(runner._instagram_quiet_hours_post(RunStats(), set(), [], 84))
+    assert db.instagram_posted(item_id)
+    # Telegram got nothing and the item is still waiting for the morning
+    assert not db.item_already_published(item_id)
+    assert [i for i, _ in db.ready_items_for_publish(limit=10)] == [item_id]
+    # next quiet-hours run does not repeat it on Instagram
+    calls = len(session.calls)
+    asyncio.run(runner._instagram_quiet_hours_post(RunStats(), set(), [], 84))
+    assert len(session.calls) == calls

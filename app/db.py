@@ -544,6 +544,31 @@ class Database:
         parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
+    def instagram_posted(self, item_id: int) -> bool:
+        self._ensure_instagram_table()
+        placeholder = "%s" if self.is_postgres else "?"
+        with self.connect() as conn:
+            row = conn.execute(
+                f"SELECT 1 AS hit FROM instagram_posts WHERE discovered_item_id = {placeholder}", (item_id,)
+            ).fetchone()
+        return row is not None
+
+    def recent_instagram_items(self, limit: int = 100) -> list[dict[str, Any]]:
+        self._ensure_instagram_table()
+        placeholder = "%s" if self.is_postgres else "?"
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT ip.discovered_item_id AS id, di.canonical_url, di.similarity_key
+                FROM instagram_posts ip
+                LEFT JOIN discovered_items di ON di.id = ip.discovered_item_id
+                ORDER BY ip.published_at DESC
+                LIMIT {placeholder}
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def instagram_posts_since(self, since: datetime) -> int:
         self._ensure_instagram_table()
         placeholder = "%s" if self.is_postgres else "?"

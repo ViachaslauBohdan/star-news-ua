@@ -31,6 +31,7 @@ _BOOL_FIELDS = (
     "stars_require_tracked_entity",
     "quiet_hours_enabled",
     "instagram_enabled",
+    "instagram_during_quiet_hours",
 )
 
 

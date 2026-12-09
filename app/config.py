@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     instagram_min_interval_minutes: int = Field(default=30, ge=0)
     instagram_daily_cap: int = Field(default=45, ge=0, le=50)
     instagram_media_branch: str = "ig-media"
+    # During quiet hours Telegram stays silent, but Instagram keeps posting (paced as above).
+    instagram_during_quiet_hours: bool = True
     github_token: str = ""
     github_repository: str = ""
     urgent_post_interval_minutes: int = Field(default=2, ge=0)

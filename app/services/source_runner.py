@@ -577,6 +577,9 @@ class SourceRunner:
         }
         fuzzy_limit = min(self.settings.fuzzy_dup_threshold, 84)
 
+        if quiet_now and self.settings.instagram_during_quiet_hours:
+            await self._instagram_quiet_hours_post(stats, published_urls, published_sim_keys, fuzzy_limit)
+
         attempted = 0
         while True:
             if max_items is not None and attempted >= max_items:
@@ -669,6 +672,50 @@ class SourceRunner:
                 attempted += 1
             if single_pass:
                 break
+
+    async def _instagram_quiet_hours_post(
+        self, stats: RunStats, published_urls: set[str], published_sim_keys: list[str], fuzzy_limit: int
+    ) -> None:
+        """Quiet hours: Telegram stays silent, Instagram still gets one fresh post per its own interval.
+
+        The item stays READY, so Telegram may still publish it in the morning; Instagram never repeats it.
+        """
+        mirror = self.publisher.instagram
+        if not mirror.enabled or mirror.blocked_reason():
+            return
+        recent_ig = self.db.recent_instagram_items(limit=100)
+        ig_ids = {row["id"] for row in recent_ig}
+        ig_urls = {row["canonical_url"] for row in recent_ig if row.get("canonical_url")}
+        ig_sim_keys = [row["similarity_key"] for row in recent_ig if row.get("similarity_key")]
+        candidates = self.db.ready_items_for_publish(limit=100)
+        candidates.sort(
+            key=lambda pair: (
+                (pair[1].published_at or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
+                if pair[1].published_at
+                else datetime.min.replace(tzinfo=UTC),
+                pair[0],
+            ),
+            reverse=True,
+        )
+        for item_id, item in candidates:
+            if item_id in ig_ids or self._is_too_old_for_publishing(item) or not self._passes_open_scope_recheck(item):
+                continue
+            if item.canonical_url and (item.canonical_url in ig_urls or item.canonical_url in published_urls):
+                continue
+            if item.similarity_key and any(
+                fuzz.token_set_ratio(item.similarity_key, prev) >= fuzzy_limit
+                for prev in (*ig_sim_keys, *published_sim_keys)
+                if prev
+            ):
+                continue
+            image_url = self.publisher._image_url(item)
+            if not image_url:
+                continue
+            rewrite = self.rewriter.rewrite(item)
+            text = self.publisher.formatter.format_post(item, rewrite)
+            media_id = await asyncio.to_thread(mirror.mirror, item_id, item, text, image_url)
+            stats.note(f"instagram_quiet_hours:{'published' if media_id else 'failed'}:{item.source_name}:{item.url}")
+            return  # one attempt per run, success or not
 
     def _passes_open_scope_recheck(self, item) -> bool:
         """Re-apply the current showbiz filter to queued stars items without a tracked artist."""

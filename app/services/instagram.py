@@ -99,6 +99,10 @@ class InstagramMirror:
         s = self.settings
         return bool(s.instagram_enabled and s.instagram_user_id and s.instagram_access_token and s.github_token and s.github_repository)
 
+    def blocked_reason(self) -> str | None:
+        """Why a post right now would be skipped (dry run, pacing, daily cap), or None."""
+        return self._skip_reason()
+
     def _skip_reason(self) -> str | None:
         if self.settings.dry_run:
             return "dry_run"
@@ -183,7 +187,7 @@ class InstagramMirror:
         if not image_url:
             log.info("instagram_skipped", reason="no_image", item_id=item_id)
             return None
-        reason = self._skip_reason()
+        reason = "already_posted" if self.db.instagram_posted(item_id) else self._skip_reason()
         if reason:
             log.info("instagram_skipped", reason=reason, item_id=item_id)
             return None
