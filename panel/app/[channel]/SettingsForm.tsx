@@ -255,17 +255,35 @@ export default function SettingsForm({ channelId, initial, defaults, sources, sa
   );
 }
 
+// Access status from the bot's last fetch of this source (source_run_metrics.fetch_error).
+function accessStatus(s: SourceRow): { code: string; text: string; tone: "ok" | "bad" | "warn" | "muted" } {
+  if (!s.last_checked) return { code: "—", text: "ще не перевірено", tone: "muted" };
+  const err = (s.last_error || "").trim();
+  if (!err) return { code: "200", text: "пропускає", tone: "ok" };
+  const code = err.match(/\b([1-5]\d\d)\b/)?.[1];
+  if (code === "401" || code === "403" || code === "429" || code === "451")
+    return { code, text: code === "429" ? "обмежує (забагато запитів)" : "блокує", tone: "bad" };
+  if (code === "404" || code === "410") return { code, text: "сторінку не знайдено", tone: "warn" };
+  if (code && code.startsWith("5")) return { code, text: "помилка сайту", tone: "warn" };
+  if (/timed? ?out|timeout/i.test(err)) return { code: "—", text: "не відповідає", tone: "warn" };
+  if (/ssl|certificate/i.test(err)) return { code: "—", text: "помилка SSL", tone: "warn" };
+  if (/resolve|name or service|nodename|connection/i.test(err)) return { code: "—", text: "недоступний", tone: "warn" };
+  return { code: code ?? "—", text: "помилка", tone: "warn" };
+}
+
 function SourceHealth({ s }: { s: SourceRow }) {
-  if (!s.last_checked) return <span className="health muted small">ще не перевірено</span>;
-  if (s.last_error)
-    return (
-      <span className="health bad small" title={s.last_error}>
-        помилка
-      </span>
-    );
+  const a = accessStatus(s);
+  const title = [s.last_error, s.last_checked ? `Перевірено ${formatTime(s.last_checked)}` : ""].filter(Boolean).join("\n");
   return (
-    <span className="health small" title={`Перевірено ${formatTime(s.last_checked)}`}>
-      {s.last_fetched ?? 0} знайдено · {s.last_relevant ?? 0} по темі
+    <span className="health small" title={title}>
+      <span className={`status ${a.tone}`}>
+        {a.code !== "—" && <b>{a.code}</b>} {a.text}
+      </span>
+      {a.tone === "ok" && (
+        <span className="muted">
+          {s.last_fetched ?? 0} знайдено · {s.last_relevant ?? 0} по темі
+        </span>
+      )}
     </span>
   );
 }

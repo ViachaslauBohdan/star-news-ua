@@ -118,3 +118,12 @@ input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .more-sources { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
 .more-sources summary { cursor: pointer; color: var(--muted); font-weight: 600; padding: 4px 0 8px; }
 .more-sources[open] summary { margin-bottom: 4px; }
+
+.health { display: grid; justify-items: end; gap: 1px; }
+.status { font-weight: 600; white-space: nowrap; }
+.status b { font-variant-numeric: tabular-nums; margin-right: 2px; }
+.status.ok { color: var(--ok); }
+.status.bad { color: var(--bad); }
+.status.warn { color: #b26a00; }
+.status.muted { color: var(--muted); font-weight: 400; }
+@media (prefers-color-scheme: dark) { .status.warn { color: #f0b45a; } }
