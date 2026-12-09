@@ -13,3 +13,10 @@ __pycache__/
 data/*.db
 data/*.db-*
 !data/.gitkeep
+
+# runtime state
+data/locks/
+data/monitoring/
+
+# promo media, kept local
+assets/
