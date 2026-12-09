@@ -1,0 +1,1 @@
+Images for Instagram posts, uploaded by the bot. Safe to prune old folders.
