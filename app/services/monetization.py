@@ -249,14 +249,14 @@ class MonetizationService:
             bio = (
                 "⚡️ Головні новини України та світу — першими. Лише факти без води.\n"
                 "☀️ Дайджести щодня о 08:30 та 21:30.\n"
-                f"📩 Реклама / співпраця: {contact} | Шоубіз: @uastarsnews"
+                f"📩 Реклама / співпраця: {contact}"
             )
             channel_name = "TOPNEWS UA (@topnewsuaUKR)"
         else:
             bio = (
                 "🔥 Український шоубізнес, зіркові інсайди, прем’єри та афіша концертів.\n"
                 "🎟 Свіжі події й квитки щодня.\n"
-                f"📩 Реклама / афіші / релізи: {contact} | Новини: @topnewsuaUKR"
+                f"📩 Реклама / афіші / релізи: {contact}"
             )
             channel_name = "UA Stars News (@uastarsnews)"
 

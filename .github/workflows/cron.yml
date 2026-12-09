@@ -27,8 +27,6 @@ jobs:
       ENABLE_OPENAI: ${{ vars.ENABLE_OPENAI || 'false' }}
       AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
       AD_SLOT_EVERY_N_POSTS: ${{ vars.AD_SLOT_EVERY_N_POSTS || '0' }}
-      CROSS_PROMO_EVERY_N_POSTS: "12"
-      SISTER_CHANNEL_HANDLE: "@topnewsuaUKR"
       AFFILIATE_PARAMS_JSON: ${{ vars.AFFILIATE_PARAMS_JSON || '{"concert.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"karabas.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"kontramarka.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"ticketsbox.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.eu":{"utm_source":"uastarsnews","utm_medium":"telegram"}}' }}
       APP_PROFILE: stars
       CONTENT_SCOPE: stars
@@ -86,8 +84,6 @@ jobs:
       ENABLE_OPENAI: ${{ vars.ENABLE_OPENAI || 'false' }}
       AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
       AD_SLOT_EVERY_N_POSTS: ${{ vars.AD_SLOT_EVERY_N_POSTS || '0' }}
-      CROSS_PROMO_EVERY_N_POSTS: "15"
-      SISTER_CHANNEL_HANDLE: "@uastarsnews"
       AFFILIATE_PARAMS_JSON: ${{ vars.AFFILIATE_PARAMS_JSON || '{}' }}
       APP_PROFILE: news
       CONTENT_SCOPE: ukraine_news
