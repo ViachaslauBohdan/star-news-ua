@@ -82,7 +82,9 @@ class Database:
     def migrate(self) -> None:
         if self.is_postgres:
             self._migrate_postgres()
+            self._ensure_channel_settings_table()
             return
+        self._ensure_channel_settings_table()
         with self.connect() as conn:
             conn.executescript(
                 """
@@ -493,11 +495,65 @@ class Database:
                     ],
                 )
 
-    def get_enabled_sources(self) -> list[Any]:
+    def _ensure_channel_settings_table(self) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS channel_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
+    def get_channel_settings(self) -> dict[str, Any]:
+        """Settings saved by the web control panel; {} when none or unreadable."""
+        try:
+            with self.connect() as conn:
+                placeholder = "%s" if self.is_postgres else "?"
+                row = conn.execute(
+                    f"SELECT value FROM channel_settings WHERE key = {placeholder}", ("config",)
+                ).fetchone()
+        except Exception:
+            return {}
+        if not row:
+            return {}
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def save_channel_settings(self, value: dict[str, Any]) -> None:
+        payload = json.dumps(value, ensure_ascii=False)
         with self.connect() as conn:
             if self.is_postgres:
-                return list(conn.execute("SELECT * FROM sources WHERE enabled = TRUE ORDER BY priority DESC, id"))
-            return list(conn.execute("SELECT * FROM sources WHERE enabled = 1 ORDER BY priority DESC, id"))
+                conn.execute(
+                    """
+                    INSERT INTO channel_settings (key, value, updated_at) VALUES ('config', %s, %s)
+                    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+                    """,
+                    (payload, utc_now_iso()),
+                )
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO channel_settings (key, value, updated_at) VALUES ('config', ?, ?)",
+                    (payload, utc_now_iso()),
+                )
+
+    def get_enabled_sources(self) -> list[Any]:
+        from app.panel_settings import source_overrides
+
+        overrides = source_overrides(self.get_channel_settings())
+        with self.connect() as conn:
+            rows = list(conn.execute("SELECT * FROM sources ORDER BY priority DESC, id"))
+        enabled: list[Any] = []
+        for row in rows:
+            is_enabled = overrides.get(row["name"], bool(row["enabled"]))
+            if is_enabled:
+                enabled.append(row)
+        return enabled
 
     def get_tracked_entities(self) -> list[TrackedEntity]:
         with self.connect() as conn:

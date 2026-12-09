@@ -7,6 +7,7 @@ import json
 import os
 
 from app.config import get_settings
+from app.panel_settings import apply_panel_settings
 from app.db import Database
 from app.logging_config import configure_logging
 from app.services.analytics import AnalyticsService
@@ -88,6 +89,7 @@ async def async_main() -> None:
             enable_telethon_sources=settings.enable_telethon_sources,
             enable_telegram_public_sources=settings.enable_telegram_public_sources,
         )
+        settings = apply_panel_settings(settings, db.get_channel_settings())
 
         if args.command == "init-db":
             print(f"Database initialized at {settings.db_path}")

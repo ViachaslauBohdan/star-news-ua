@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     min_post_interval_minutes: int = Field(default=0, ge=0)
     stars_require_tracked_entity: bool = True
     post_emojis: bool = False
+    category_hashtags: bool = True
+    post_format: str = "detailed"
     urgent_post_interval_minutes: int = Field(default=2, ge=0)
     max_publish_per_run: int = Field(default=3, ge=0)
     max_item_age_hours: int = Field(default=0, ge=0)

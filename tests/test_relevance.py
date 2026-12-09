@@ -255,3 +255,45 @@ def test_formatter_strips_emoji_icons_by_default() -> None:
     rewrite = RewriteResult(hook="h", text="💔 <b>Заголовок</b>\n\n▪️ факт\n\n#стосунки", short_title="t", hashtags=[])
     assert TelegramFormatter("stars").format_post(item, rewrite) == "<b>Заголовок</b>\n\nфакт\n\n#стосунки"
     assert "💔" in TelegramFormatter("stars", post_emojis=True).format_post(item, rewrite)
+
+
+def test_formatter_layouts_and_category_hashtag() -> None:
+    from app.models import NormalizedItem, RewriteResult
+    from app.services.formatter import TelegramFormatter
+
+    item = NormalizedItem(
+        source_name="x", title="t", url="https://e.com", canonical_url="https://e.com",
+        fingerprint="f", similarity_key="t", category="relationships",
+    )
+    text = (
+        "<b>Заголовок</b>\n\nфакт один\nфакт два\n\nцитата\n\n"
+        'Більше в джерелі: <a href="https://e.com">x</a> · <b><a href="https://t.me/uastarsnews">UA Stars News</a></b>\n\n#старий'
+    )
+    rewrite = RewriteResult(hook="h", text=text, short_title="t", hashtags=[])
+    detailed = TelegramFormatter("stars", post_format="detailed", category_hashtags=True).format_post(item, rewrite)
+    standard = TelegramFormatter("stars", post_format="standard", category_hashtags=True).format_post(item, rewrite)
+    short = TelegramFormatter("stars", post_format="short", category_hashtags=False).format_post(item, rewrite)
+    assert "цитата" in detailed and detailed.endswith("#стосунки") and "#старий" not in detailed
+    assert "факт один" in standard and "факт два" not in standard and "цитата" not in standard
+    assert short.startswith("<b>Заголовок</b>\n\nБільше в джерелі") and "#" not in short.split("</a></b>")[-1]
+
+
+def test_panel_settings_override_env_and_sources(tmp_path) -> None:
+    from app.config import Settings
+    from app.db import Database
+    from app.panel_settings import apply_panel_settings
+
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    db.seed_defaults("stars")
+    names = [row["name"] for row in db.get_enabled_sources()]
+    assert names
+    db.save_channel_settings(
+        {"paused": True, "post_format": "short", "min_post_interval_minutes": 45, "post_emojis": "bad", "sources": {names[0]: False}}
+    )
+    settings = apply_panel_settings(Settings(auto_publish=True), db.get_channel_settings())
+    assert settings.auto_publish is False
+    assert settings.post_format == "short"
+    assert settings.min_post_interval_minutes == 45
+    assert settings.post_emojis is False
+    assert names[0] not in [row["name"] for row in db.get_enabled_sources()]
