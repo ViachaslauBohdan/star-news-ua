@@ -609,6 +609,10 @@ class SourceRunner:
                     self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
                     stats.note(f"expired_before_publish:{item.source_name}:{item.url}")
                     continue
+                if not self._passes_open_scope_recheck(item):
+                    self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
+                    stats.note(f"open_scope_rejected_before_publish:{item.source_name}:{item.url}")
+                    continue
                 is_breaking = self._is_breaking_item(item)
                 # Respect paid advertiser top-hold window and Kyiv quiet hours (except emergency alerts).
                 if (top_hold_active or quiet_now) and not is_breaking:
@@ -665,6 +669,24 @@ class SourceRunner:
                 attempted += 1
             if single_pass:
                 break
+
+    def _passes_open_scope_recheck(self, item) -> bool:
+        """Re-apply the current showbiz filter to queued stars items without a tracked artist."""
+        if self.settings.content_scope != "stars" or item.matched_entities:
+            return True
+        if "source_kind=ticket" in (item.raw_body or ""):
+            return True
+        raw = RawItem(
+            source_name=item.source_name,
+            source_url=item.url,
+            title=item.title,
+            url=item.url,
+            published_at=item.published_at,
+            snippet=item.raw_snippet or "",
+        )
+        return RelevanceEngine([], content_scope="stars", require_tracked_entity=False)._looks_like_showbiz_item(
+            raw, item.category
+        )
 
     def _write_source_monitoring(self, stats: RunStats) -> None:
         if not stats.source_breakdown:
