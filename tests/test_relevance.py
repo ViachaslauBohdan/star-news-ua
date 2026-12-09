@@ -176,3 +176,16 @@ def test_stars_default_scope_still_requires_tracked_entity() -> None:
 
     engine = RelevanceEngine([TrackedEntity(name="Jerry Heil", aliases=["Джеррі Хейл"])], content_scope="stars")
     assert engine.analyze(_raw("Катерина Кухар вперше показала нового коханого", "https://example.com/show/kuhar")).is_relevant is False
+
+
+def test_stars_open_scope_rejects_lifehack_from_showbiz_feed() -> None:
+    engine = _open_engine()
+    title = "Не робіть цього з фольгою: популярний лайфгак з соцмереж псує техніку та спричиняє пожежі"
+    lead = "Застеляти плиту алюмінієвою фольгою, щоб не витрачати час на прибирання, здається зручним рішенням."
+    for url in (
+        "https://tsn.ua/other/ne-robit-tsyoho-z-folhoiu-3238415.html",
+        "https://tsn.ua/glamur/ne-robit-tsyoho-z-folhoiu-3238415.html",
+    ):
+        item = _raw(title, url)
+        item.snippet = lead
+        assert engine.analyze(item).is_relevant is False

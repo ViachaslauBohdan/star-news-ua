@@ -50,6 +50,91 @@ OFF_TOPIC_TITLE_TOKENS = (
 )
 
 
+OPEN_SCOPE_BLOCKED_CATEGORIES = {
+    "war",
+    "politics",
+    "world",
+    "emergency",
+    "economy",
+    "health",
+    "tech",
+    "sports",
+}
+
+OPEN_SCOPE_BLOCKED_URL_SECTIONS = (
+    "/other/",
+    "/tsikavinki/",
+    "/ukrayina/",
+    "/ukraine/",
+    "/politika/",
+    "/politics/",
+    "/svit/",
+    "/world/",
+    "/groshi/",
+    "/economics/",
+    "/finance/",
+    "/nauka",
+    "/tech",
+    "/auto",
+    "/sport",
+    "/zdorov",
+    "/health",
+    "/horoskop",
+    "/astrolog",
+    "/recipes",
+    "/kuhnya",
+    "/video-recipe",
+    "/pogoda",
+    "/weather",
+    "/lifehack",
+    "/layfhak",
+)
+
+# Word stems that mark a story about showbiz people or their work.
+SHOWBIZ_MARKERS = (
+    "зірк",
+    "зірок",
+    "співа",
+    "актор",
+    "актрис",
+    "ведуч",
+    "блогер",
+    "тіктокер",
+    "інфлюенсер",
+    "модел",
+    "балерин",
+    "музикант",
+    "гурт",
+    "репер",
+    "продюсер",
+    "режисер",
+    "шоумен",
+    "комік",
+    "кліп",
+    "пісн",
+    "альбом",
+    "трек",
+    "концерт",
+    "серіал",
+    "фільм",
+    "шоу",
+    "холостяк",
+    "євробачен",
+    "нацвідбір",
+    "весілл",
+    "розлуч",
+    "вагітн",
+    "наречен",
+    "коханий",
+    "коханого",
+    "коханою",
+    "коханим",
+    "роман з",
+    "заручин",
+    "шоубіз",
+)
+
+
 class RelevanceEngine:
     def __init__(
         self,
@@ -106,7 +191,7 @@ class RelevanceEngine:
             and not self.require_tracked_entity
             and not matched
             and item.metadata.get("source_kind") != "ticket"
-            and self._looks_like_showbiz_item(item)
+            and self._looks_like_showbiz_item(item, category)
         )
         if is_open_showbiz_item:
             score = max(score, self._showbiz_score(item, category))
@@ -181,16 +266,23 @@ class RelevanceEngine:
             score += 5
         return min(score, 90)
 
-    def _looks_like_showbiz_item(self, item: RawItem) -> bool:
+    def _looks_like_showbiz_item(self, item: RawItem, category: str) -> bool:
         title = normalize_for_match(item.title)
         if len(title) < 18:
             return False
+        # Showbiz feeds also link to lifehacks, war, politics and incident news: never let those in.
+        if category in OPEN_SCOPE_BLOCKED_CATEGORIES:
+            return False
         url_lower = (item.url or "").casefold()
-        if any(section in url_lower for section in ("/horoskop", "/astrolog", "/recipes", "/kuhnya", "/video-recipe", "/pogoda", "/weather")):
+        if any(section in url_lower for section in OPEN_SCOPE_BLOCKED_URL_SECTIONS):
             return False
         if any(token in title for token in OFF_TOPIC_TITLE_TOKENS):
             return False
-        return " тест " not in f" {title} "
+        if " тест " in f" {title} ":
+            return False
+        # Require an explicit showbiz/people signal in the headline or lead.
+        lead = normalize_for_match(f"{item.title} {item.snippet}")
+        return any(marker in lead for marker in SHOWBIZ_MARKERS)
 
     def _looks_like_news_item(self, item: RawItem) -> bool:
         title = normalize_for_match(item.title)
