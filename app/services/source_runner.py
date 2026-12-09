@@ -165,6 +165,7 @@ class SourceRunner:
                 tracked,
                 threshold=self.settings.relevance_threshold,
                 content_scope=self.settings.content_scope,
+                require_tracked_entity=self.settings.stars_require_tracked_entity,
             )
             sources = self._build_sources()
             stats.scanned_sources = len(sources)

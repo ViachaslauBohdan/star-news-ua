@@ -124,3 +124,55 @@ def test_short_alias_does_not_match_inside_word() -> None:
 
     assert result.is_relevant is False
     assert result.matched_entities == []
+
+
+def _open_engine():
+    from app.models import TrackedEntity
+    from app.services.relevance import RelevanceEngine
+
+    return RelevanceEngine(
+        [TrackedEntity(name="Jerry Heil", aliases=["Джеррі Хейл"])],
+        content_scope="stars",
+        require_tracked_entity=False,
+    )
+
+
+def _raw(title: str, url: str, **metadata):
+    from datetime import UTC, datetime
+
+    from app.models import RawItem
+
+    return RawItem(
+        source_name="Oboz Show",
+        source_url="https://example.com",
+        title=title,
+        url=url,
+        published_at=datetime.now(UTC),
+        snippet="Зірка поділилася новиною в інстаграмі.",
+        metadata=metadata,
+    )
+
+
+def test_stars_open_scope_accepts_untracked_showbiz_article() -> None:
+    result = _open_engine().analyze(
+        _raw("Катерина Кухар вперше показала нового коханого", "https://example.com/show/kuhar")
+    )
+    assert result.is_relevant is True
+    assert "scope:stars_open" in result.reasons
+
+
+def test_stars_open_scope_still_rejects_horoscopes_and_untracked_tickets() -> None:
+    engine = _open_engine()
+    assert engine.analyze(_raw("Гороскоп на завтра для всіх знаків зодіаку", "https://example.com/a")).is_relevant is False
+    assert (
+        engine.analyze(_raw("Концерт гурту Ляпис у Львові 2027 року", "https://karabas.com/e/1", source_kind="ticket")).is_relevant
+        is False
+    )
+
+
+def test_stars_default_scope_still_requires_tracked_entity() -> None:
+    from app.models import TrackedEntity
+    from app.services.relevance import RelevanceEngine
+
+    engine = RelevanceEngine([TrackedEntity(name="Jerry Heil", aliases=["Джеррі Хейл"])], content_scope="stars")
+    assert engine.analyze(_raw("Катерина Кухар вперше показала нового коханого", "https://example.com/show/kuhar")).is_relevant is False

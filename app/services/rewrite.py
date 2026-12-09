@@ -386,7 +386,7 @@ class RewriteService:
             f"📊 {self._context_for(item)}",
             self._source_line(item),
             f"👉 Деталі:\n{item.url}",
-            "#новини",
+            "#зірки #шоубіз" if self.content_scope == "stars" else "#новини",
         ]
         return self._finalize_lines(lines)
 

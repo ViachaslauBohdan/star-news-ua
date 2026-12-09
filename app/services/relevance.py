@@ -26,11 +26,44 @@ from app.models import RawItem, RelevanceResult, TrackedEntity
 from app.utils.text import normalize_for_match
 
 
+OFF_TOPIC_TITLE_TOKENS = (
+    "погода",
+    "гороскоп",
+    "знаки зодіаку",
+    "знак зодіаку",
+    "група крові",
+    "ангел землі",
+    "астролог",
+    "таро",
+    "нумеролог",
+    "рецепт",
+    "дієт",
+    "схудн",
+    "реклама",
+    "кросворд",
+    "привітання",
+    "іменини",
+    "яке сьогодні свято",
+    "церковне свято",
+    "народні прикмети",
+    "тест:",
+)
+
+
 class RelevanceEngine:
-    def __init__(self, tracked_entities: list[TrackedEntity], threshold: int = 60, content_scope: str = "stars"):
+    def __init__(
+        self,
+        tracked_entities: list[TrackedEntity],
+        threshold: int = 60,
+        content_scope: str = "stars",
+        require_tracked_entity: bool = True,
+    ):
         self.tracked_entities = tracked_entities
         self.threshold = threshold
         self.content_scope = content_scope
+        # When False, the stars profile also accepts showbiz articles that mention no tracked entity
+        # (editorial sources only; ticket listings still need a tracked artist).
+        self.require_tracked_entity = require_tracked_entity
 
     def analyze(self, item: RawItem) -> RelevanceResult:
         url_lower = (item.url or "").casefold()
@@ -68,8 +101,18 @@ class RelevanceEngine:
                 relevance_score=0,
                 reasons=["blocked:news_editorial_filter"],
             )
+        is_open_showbiz_item = (
+            self.content_scope == "stars"
+            and not self.require_tracked_entity
+            and not matched
+            and item.metadata.get("source_kind") != "ticket"
+            and self._looks_like_showbiz_item(item)
+        )
+        if is_open_showbiz_item:
+            score = max(score, self._showbiz_score(item, category))
+            reasons.append("scope:stars_open")
         return RelevanceResult(
-            is_relevant=(bool(matched) or is_aggregator_item) and score >= self.threshold,
+            is_relevant=(bool(matched) or is_aggregator_item or is_open_showbiz_item) and score >= self.threshold,
             matched_entities=matched,
             main_entity=matched[0] if matched else None,
             category=category,
@@ -130,6 +173,25 @@ class RelevanceEngine:
             score += 5
         return min(score, 100)
 
+    def _showbiz_score(self, item: RawItem, category: str) -> int:
+        score = 60
+        if category != "other":
+            score += 10
+        if item.snippet or item.raw_body:
+            score += 5
+        return min(score, 90)
+
+    def _looks_like_showbiz_item(self, item: RawItem) -> bool:
+        title = normalize_for_match(item.title)
+        if len(title) < 18:
+            return False
+        url_lower = (item.url or "").casefold()
+        if any(section in url_lower for section in ("/horoskop", "/astrolog", "/recipes", "/kuhnya", "/video-recipe", "/pogoda", "/weather")):
+            return False
+        if any(token in title for token in OFF_TOPIC_TITLE_TOKENS):
+            return False
+        return " тест " not in f" {title} "
+
     def _looks_like_news_item(self, item: RawItem) -> bool:
         title = normalize_for_match(item.title)
         if len(title) < 18:
@@ -155,28 +217,7 @@ class RelevanceEngine:
         )
         if any(section in url_lower for section in blocked_url_sections):
             return False
-        blocked_tokens = (
-            "погода",
-            "гороскоп",
-            "знаки зодіаку",
-            "знак зодіаку",
-            "група крові",
-            "ангел землі",
-            "астролог",
-            "таро",
-            "нумеролог",
-            "рецепт",
-            "дієт",
-            "схудн",
-            "реклама",
-            "кросворд",
-            "привітання",
-            "іменини",
-            "яке сьогодні свято",
-            "церковне свято",
-            "народні прикмети",
-            "тест:",
-        )
+        blocked_tokens = OFF_TOPIC_TITLE_TOKENS
         if any(token in title for token in blocked_tokens):
             return False
         return " тест " not in f" {title} "
