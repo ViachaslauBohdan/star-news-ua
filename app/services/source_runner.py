@@ -18,7 +18,7 @@ from app.services.digest import DigestService
 from app.services.extractor import Extractor
 from app.services.monetization import MonetizationService
 from app.services.publisher import Publisher
-from app.services.relevance import RelevanceEngine
+from app.services.relevance import RelevanceEngine, ticket_has_event_date
 from app.services.rewrite import RewriteService
 from app.utils.dates import KYIV_TZ
 from app.sources.base import SourceConfig
@@ -672,9 +672,11 @@ class SourceRunner:
 
     def _passes_open_scope_recheck(self, item) -> bool:
         """Re-apply the current showbiz filter to queued stars items without a tracked artist."""
-        if self.settings.content_scope != "stars" or item.matched_entities:
+        if self.settings.content_scope != "stars":
             return True
         if "source_kind=ticket" in (item.raw_body or ""):
+            return ticket_has_event_date(item.raw_snippet)
+        if item.matched_entities:
             return True
         raw = RawItem(
             source_name=item.source_name,

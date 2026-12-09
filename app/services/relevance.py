@@ -135,6 +135,16 @@ SHOWBIZ_MARKERS = (
 )
 
 
+_TICKET_DATE_RE = re.compile(
+    r"(дата:|\b\d{1,2}[./]\d{1,2}\b|\b\d{1,2}\s+(січ|лют|бер|квіт|трав|черв|лип|серп|верес|жовт|листоп|груд))",
+    re.IGNORECASE,
+)
+
+
+def ticket_has_event_date(snippet: str | None) -> bool:
+    return bool(_TICKET_DATE_RE.search(snippet or ""))
+
+
 class RelevanceEngine:
     def __init__(
         self,
@@ -160,6 +170,16 @@ class RelevanceEngine:
                 category="other",
                 relevance_score=0,
                 reasons=["blocked:promo_url"],
+            )
+        if item.metadata.get("source_kind") == "ticket" and not ticket_has_event_date(item.snippet):
+            # Artist/venue pages without a concrete date are not news: skip them.
+            return RelevanceResult(
+                is_relevant=False,
+                matched_entities=[],
+                main_entity=None,
+                category="concerts",
+                relevance_score=0,
+                reasons=["blocked:ticket_without_date"],
             )
         haystack = normalize_for_match(" ".join([item.title, item.snippet, item.raw_body]))
         matched: list[str] = []

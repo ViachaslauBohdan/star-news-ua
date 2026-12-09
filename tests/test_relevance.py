@@ -189,3 +189,59 @@ def test_stars_open_scope_rejects_lifehack_from_showbiz_feed() -> None:
         item = _raw(title, url)
         item.snippet = lead
         assert engine.analyze(item).is_relevant is False
+
+
+def test_ticket_artist_page_without_date_is_rejected() -> None:
+    from app.models import RawItem, TrackedEntity
+    from app.services.relevance import RelevanceEngine
+
+    engine = RelevanceEngine([TrackedEntity(name="MONATIK", aliases=["MONATIK", "Монатик"])], content_scope="stars")
+    item = RawItem(
+        source_name="mticket Europe Events",
+        source_url="https://mticket.eu/uk",
+        title="Монатик (Monatik)",
+        url="https://mticket.eu/uk/artist/monatik",
+        snippet="Монатик (Monatik)",
+        raw_body="source_kind=ticket",
+        metadata={"source_kind": "ticket", "category_hint": "concerts"},
+    )
+    assert engine.analyze(item).is_relevant is False
+
+
+def test_ticket_post_explains_concert_and_has_ticket_hashtag() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import RawItem, TrackedEntity
+    from app.services.extractor import Extractor
+    from app.services.relevance import RelevanceEngine
+    from app.services.rewrite import RewriteService
+
+    engine = RelevanceEngine([TrackedEntity(name="MONATIK", aliases=["MONATIK"])], content_scope="stars")
+    raw = RawItem(
+        source_name="mticket Europe Events",
+        source_url="https://mticket.eu/uk",
+        title="MONATIK — Великий тур 2027",
+        url="https://mticket.eu/uk/event/monatik-warsaw",
+        published_at=datetime.now(UTC) + timedelta(days=90),
+        snippet="Дата: 14 березня 2027, 19:00 · Місто: Варшава · Місце: COS Torwar · Квитки: від 159 PLN",
+        raw_body="source_kind=ticket",
+        metadata={"source_kind": "ticket", "category_hint": "concerts"},
+    )
+    result = engine.analyze(raw)
+    text = RewriteService(content_scope="stars")._fallback_rewrite(Extractor().normalize(raw, None, result)).text
+    assert "квитки на концерт уже в продажу" in text
+    assert "📅 14 березня 2027" in text
+    assert "📍 Варшава" in text
+    assert text.rstrip().endswith("#квитки #концерти")
+
+
+def test_untracked_stars_post_uses_stars_style_and_category_hashtag() -> None:
+    from app.services.extractor import Extractor
+    from app.services.rewrite import RewriteService
+
+    engine = _open_engine()
+    raw = _raw("Катерина Кухар вперше показала нового коханого на прогулянці", "https://tsn.ua/glamur/kuhar.html")
+    text = RewriteService(content_scope="stars")._fallback_rewrite(Extractor().normalize(raw, None, engine.analyze(raw))).text
+    assert text.startswith("💔 <b>Катерина Кухар")
+    assert "#новини" not in text
+    assert text.rstrip().endswith("#стосунки")

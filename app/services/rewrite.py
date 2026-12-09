@@ -63,6 +63,20 @@ ENTITY_DISPLAY_ALIASES = {
 }
 
 
+STARS_CATEGORY_HASHTAGS = {
+    "concerts": "#концерти",
+    "relationships": "#стосунки",
+    "scandal": "#скандал",
+    "social": "#соцмережі",
+    "releases": "#релізи",
+    "tv": "#тб",
+    "charity": "#благодійність",
+    "money": "#гроші",
+    "interviews": "#інтервʼю",
+    "lifestyle": "#лайфстайл",
+}
+
+
 class RewriteService:
     def __init__(
         self,
@@ -362,6 +376,8 @@ class RewriteService:
             return self._build_news_post(item)
         if item.matched_entities:
             return self._build_stars_post(item)
+        if self.content_scope == "stars":
+            return self._build_stars_generic_post(item)
         if item.category == "emergency":
             return self._build_urgent_post(item)
         return self._build_news_post(item)
@@ -386,7 +402,7 @@ class RewriteService:
             f"📊 {self._context_for(item)}",
             self._source_line(item),
             f"👉 Деталі:\n{item.url}",
-            "#зірки #шоубіз" if self.content_scope == "stars" else "#новини",
+            self._stars_category_hashtags(item) if self.content_scope == "stars" else "#новини",
         ]
         return self._finalize_lines(lines)
 
@@ -402,6 +418,23 @@ class RewriteService:
         f2 = facts[1] if len(facts) > 1 else f1
         fact_para = f"{f1}\n{f2}" if f1 != f2 else f1
         lines = [f"🚨 Терміново: {title}", fact_para, f"👉 Деталі:\n{item.url}", "#новини"]
+        return self._finalize_lines(lines)
+
+    def _build_stars_generic_post(self, item: NormalizedItem) -> str:
+        """Stars-style post for showbiz stories about people outside the tracked list."""
+        title = _clean_source_headline(self._clean_headline(item.title))
+        facts = [
+            f for f in self._fact_lines(item, max_lines=2, for_stars=True)
+            if f and not self._is_generic_star_line(f) and self._word_overlap_ratio(f, title) < 0.6
+        ]
+        icon = self._stars_icon(item.category, f"{title} {' '.join(facts)}")
+        lines = [f"{icon} <b>{self._html(title)}</b>"]
+        if facts:
+            lines.append(self._html(facts[0]))
+        source = self._html_source_link(item)
+        brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
+        lines.append(f"{source} · {brand}" if source else brand)
+        lines.append(self._stars_category_hashtags(item))
         return self._finalize_lines(lines)
 
     def _build_stars_post(self, item: NormalizedItem) -> str:
@@ -439,6 +472,9 @@ class RewriteService:
         headline = self._star_html_headline(entity, event, category)
         lines = [f"{icon} <b>{self._html(headline)}</b>"]
         if self._is_ticket_listing(item):
+            lines = [f"🎤 <b>{self._html(entity)}: квитки на концерт уже в продажу</b>"]
+            if event and self._word_overlap_ratio(event, entity) < 0.5:
+                lines.append(self._html(f"Подія: {event}"))
             ticket_body = self._ticket_event_body(item)
             if ticket_body:
                 lines.append(self._html(ticket_body))
@@ -448,7 +484,13 @@ class RewriteService:
         source = self._html_source_link(item)
         brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
         lines.append(f"{source} · {brand}" if source else brand)
+        lines.append(self._stars_category_hashtags(item, category))
         return self._finalize_lines(lines)
+
+    def _stars_category_hashtags(self, item: NormalizedItem, category: str | None = None) -> str:
+        if self._is_ticket_listing(item):
+            return "#квитки #концерти"
+        return STARS_CATEGORY_HASHTAGS.get(category or item.category, "#шоубіз")
 
     def _star_body_blocks(
         self,
