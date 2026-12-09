@@ -23,12 +23,14 @@ _INT_FIELDS = {
     "min_post_interval_minutes": (0, 24 * 60),
     "urgent_post_interval_minutes": (0, 24 * 60),
     "max_item_age_hours": (1, 72),
+    "instagram_min_interval_minutes": (0, 24 * 60),
 }
 _BOOL_FIELDS = (
     "post_emojis",
     "category_hashtags",
     "stars_require_tracked_entity",
     "quiet_hours_enabled",
+    "instagram_enabled",
 )
 
 

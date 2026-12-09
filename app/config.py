@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     post_emojis: bool = False
     category_hashtags: bool = True
     post_format: str = "detailed"
+    instagram_enabled: bool = False
+    instagram_user_id: str = ""
+    instagram_access_token: str = ""
+    instagram_min_interval_minutes: int = Field(default=30, ge=0)
+    instagram_daily_cap: int = Field(default=45, ge=0, le=50)
+    instagram_media_branch: str = "ig-media"
+    github_token: str = ""
+    github_repository: str = ""
     urgent_post_interval_minutes: int = Field(default=2, ge=0)
     max_publish_per_run: int = Field(default=3, ge=0)
     max_item_age_hours: int = Field(default=0, ge=0)

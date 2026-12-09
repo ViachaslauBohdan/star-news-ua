@@ -11,6 +11,8 @@ export type ChannelConfig = {
   max_item_age_hours: number;
   quiet_hours_enabled: boolean;
   stars_require_tracked_entity: boolean;
+  instagram_enabled: boolean;
+  instagram_min_interval_minutes: number;
   sources: Record<string, boolean>;
 };
 
@@ -44,6 +46,8 @@ export const CHANNELS: Record<ChannelId, Channel> = {
       urgent_post_interval_minutes: 10,
       max_item_age_hours: 8,
       stars_require_tracked_entity: false,
+      instagram_enabled: true,
+      instagram_min_interval_minutes: 30,
     },
   },
   news: {
@@ -57,6 +61,8 @@ export const CHANNELS: Record<ChannelId, Channel> = {
       urgent_post_interval_minutes: 2,
       max_item_age_hours: 2,
       stars_require_tracked_entity: true,
+      instagram_enabled: false,
+      instagram_min_interval_minutes: 30,
     },
   },
 };
@@ -91,6 +97,8 @@ export function mergeConfig(channel: Channel, saved: Partial<ChannelConfig> | nu
     max_item_age_hours: clampInt(s.max_item_age_hours, d.max_item_age_hours, 1, 72),
     quiet_hours_enabled: bool(s.quiet_hours_enabled, d.quiet_hours_enabled),
     stars_require_tracked_entity: bool(s.stars_require_tracked_entity, d.stars_require_tracked_entity),
+    instagram_enabled: bool(s.instagram_enabled, d.instagram_enabled),
+    instagram_min_interval_minutes: clampInt(s.instagram_min_interval_minutes, d.instagram_min_interval_minutes, 0, 1440),
     sources: s.sources && typeof s.sources === "object" ? { ...s.sources } : {},
   };
 }

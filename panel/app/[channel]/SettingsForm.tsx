@@ -187,6 +187,28 @@ export default function SettingsForm({ channelId, initial, defaults, sources, sa
           </div>
         </section>
 
+        {channelId === "stars" && (
+          <section className="card">
+            <div className="row between">
+              <div>
+                <h2>Instagram</h2>
+                <p className="muted">Той самий пост з картинкою, текстом і хештегами — одночасно з Telegram.</p>
+              </div>
+              <Switch checked={config.instagram_enabled} onChange={(v) => set("instagram_enabled", v)} label="Дублювати" />
+            </div>
+            <div className="grid2" style={{ marginTop: 12 }}>
+              <NumberField
+                label="Не частіше ніж раз на, хв"
+                value={config.instagram_min_interval_minutes}
+                def={defaults.instagram_min_interval_minutes}
+                min={0}
+                max={1440}
+                onChange={(v) => set("instagram_min_interval_minutes", v)}
+              />
+            </div>
+          </section>
+        )}
+
         {recentPosts.length > 0 && (
           <section className="card">
             <h2>Останні пости</h2>

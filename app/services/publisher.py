@@ -6,6 +6,7 @@ from app.config import Settings
 from app.db import Database
 from app.models import ItemStatus, NormalizedItem, RewriteResult, TelegramPublishResult
 from app.services.formatter import TelegramFormatter
+from app.services.instagram import InstagramMirror
 from app.services.monetization import (
     MonetizationService,
     apply_affiliate_url,
@@ -28,6 +29,7 @@ class Publisher:
         self.client = TelegramBotClient(settings.telegram_bot_token, dry_run=settings.dry_run)
         self.monetization = MonetizationService(settings, db, client=self.client)
         self._affiliate_rules = parse_affiliate_rules(settings.affiliate_params_json)
+        self.instagram = InstagramMirror(settings, db)
 
     async def publish(self, item_id: int, item: NormalizedItem, rewrite: RewriteResult) -> TelegramPublishResult:
         if self.db.item_already_published(item_id):
@@ -65,6 +67,9 @@ class Publisher:
             source_name=item.source_name,
         )
         self.db.mark_item_status(item_id, ItemStatus.PUBLISHED if self.settings.auto_publish else ItemStatus.NEEDS_REVIEW)
+        if self.settings.auto_publish and result.sent:
+            # Same post, same moment: mirror to Instagram (paced and capped inside; never breaks Telegram).
+            await asyncio.to_thread(self.instagram.mirror, item_id, item, text, self._image_url(item, rewrite))
         await self._maybe_publish_ad_slot(target_chat)
         await self._maybe_publish_cross_promo()
         return result

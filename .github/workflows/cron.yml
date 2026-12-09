@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: "ua stars"
     timeout-minutes: 10
+    permissions:
+      contents: write  # uploads Instagram images to the ig-media branch
     concurrency:
       group: telegram-bot-stars
       cancel-in-progress: false
@@ -21,6 +23,11 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHANNEL_ID: "@uastarsnews"
       DATABASE_URL: ${{ secrets.DATABASE_URL_STARS }}
+      INSTAGRAM_ENABLED: ${{ vars.INSTAGRAM_ENABLED || 'true' }}
+      INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_STARS_USER_ID }}
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_STARS_ACCESS_TOKEN }}
+      INSTAGRAM_MIN_INTERVAL_MINUTES: "30"
+      GITHUB_TOKEN: ${{ github.token }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}

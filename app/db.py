@@ -507,13 +507,60 @@ class Database:
                 """
             )
 
-    def get_channel_settings(self) -> dict[str, Any]:
+    def _ensure_instagram_table(self) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS instagram_posts (
+                    discovered_item_id BIGINT PRIMARY KEY,
+                    media_id TEXT NOT NULL,
+                    published_at TEXT NOT NULL
+                )
+                """
+            )
+
+    def record_instagram_post(self, item_id: int, media_id: str) -> None:
+        self._ensure_instagram_table()
+        with self.connect() as conn:
+            if self.is_postgres:
+                conn.execute(
+                    "INSERT INTO instagram_posts (discovered_item_id, media_id, published_at) VALUES (%s, %s, %s) "
+                    "ON CONFLICT (discovered_item_id) DO NOTHING",
+                    (item_id, media_id, utc_now_iso()),
+                )
+            else:
+                conn.execute(
+                    "INSERT OR IGNORE INTO instagram_posts (discovered_item_id, media_id, published_at) VALUES (?, ?, ?)",
+                    (item_id, media_id, utc_now_iso()),
+                )
+
+    def last_instagram_post_at(self) -> datetime | None:
+        self._ensure_instagram_table()
+        with self.connect() as conn:
+            row = conn.execute("SELECT MAX(published_at) AS last_at FROM instagram_posts").fetchone()
+        raw = row["last_at"] if row else None
+        if not raw:
+            return None
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+    def instagram_posts_since(self, since: datetime) -> int:
+        self._ensure_instagram_table()
+        placeholder = "%s" if self.is_postgres else "?"
+        with self.connect() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS n FROM instagram_posts WHERE published_at >= {placeholder}",
+                (since.astimezone(UTC).isoformat(),),
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def get_channel_settings(self, key: str = "config") -> dict[str, Any]:
         """Settings saved by the web control panel; {} when none or unreadable."""
         try:
             with self.connect() as conn:
                 placeholder = "%s" if self.is_postgres else "?"
                 row = conn.execute(
-                    f"SELECT value FROM channel_settings WHERE key = {placeholder}", ("config",)
+                    f"SELECT value FROM channel_settings WHERE key = {placeholder}", (key,)
                 ).fetchone()
         except Exception:
             return {}
@@ -525,21 +572,21 @@ class Database:
             return {}
         return value if isinstance(value, dict) else {}
 
-    def save_channel_settings(self, value: dict[str, Any]) -> None:
+    def save_channel_settings(self, value: dict[str, Any], key: str = "config") -> None:
         payload = json.dumps(value, ensure_ascii=False)
         with self.connect() as conn:
             if self.is_postgres:
                 conn.execute(
                     """
-                    INSERT INTO channel_settings (key, value, updated_at) VALUES ('config', %s, %s)
+                    INSERT INTO channel_settings (key, value, updated_at) VALUES (%s, %s, %s)
                     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
                     """,
-                    (payload, utc_now_iso()),
+                    (key, payload, utc_now_iso()),
                 )
             else:
                 conn.execute(
-                    "INSERT OR REPLACE INTO channel_settings (key, value, updated_at) VALUES ('config', ?, ?)",
-                    (payload, utc_now_iso()),
+                    "INSERT OR REPLACE INTO channel_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                    (key, payload, utc_now_iso()),
                 )
 
     def get_enabled_sources(self) -> list[Any]:
