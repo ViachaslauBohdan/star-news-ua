@@ -4,6 +4,11 @@ on:
   # Triggered every 5 minutes by an external cron-job.org job via the
   # workflow_dispatch API (GitHub's own schedule proved unreliable here).
   workflow_dispatch:
+    inputs:
+      stars_ignore_quiet_hours:
+        description: "UA Stars: publish now even during quiet hours (manual test runs)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,7 +47,7 @@ jobs:
       DRY_RUN: "false"
       AUTO_PUBLISH: "true"
       PREVIEW_MODE: "false"
-      QUIET_HOURS_ENABLED: "true"
+      QUIET_HOURS_ENABLED: ${{ inputs.stars_ignore_quiet_hours && 'false' || 'true' }}
       QUIET_HOURS_START: "23"
       QUIET_HOURS_END: "7"
       SHOW_SOURCE_INLINE_BUTTON: "false"
