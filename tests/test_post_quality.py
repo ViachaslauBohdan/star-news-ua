@@ -6,12 +6,12 @@ from app.services.rewrite import RewriteService
 
 def render(item: NormalizedItem) -> str:
     rewrite = RewriteService(language="uk", content_scope="ukraine_news").rewrite(item)
-    return TelegramFormatter(content_scope="ukraine_news").format_post(item, rewrite)
+    return TelegramFormatter(content_scope="ukraine_news", post_emojis=True).format_post(item, rewrite)
 
 
 def render_stars(item: NormalizedItem) -> str:
     rewrite = RewriteService(language="uk", content_scope="stars").rewrite(item)
-    return TelegramFormatter(content_scope="stars").format_post(item, rewrite)
+    return TelegramFormatter(content_scope="stars", post_emojis=True).format_post(item, rewrite)
 
 
 FORBIDDEN_STAR_PHRASES = (

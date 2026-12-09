@@ -594,15 +594,15 @@ class RewriteService:
         rows: list[str] = []
         date = labels.get("дата")
         if date:
-            rows.append(f"📅 {date}")
+            rows.append(f"Дата: {date}")
         city = labels.get("місто")
         venue = labels.get("місце")
         location = " · ".join(value for value in (city, venue) if value)
         if location:
-            rows.append(f"📍 {location}")
+            rows.append(f"Місце: {location}")
         price = labels.get("квитки")
         if price:
-            rows.append(f"🎟 {price}")
+            rows.append(f"Квитки: {price}")
         return "\n".join(rows)
 
     def _drop_trailing_period(self, value: str) -> str:

@@ -230,8 +230,8 @@ def test_ticket_post_explains_concert_and_has_ticket_hashtag() -> None:
     result = engine.analyze(raw)
     text = RewriteService(content_scope="stars")._fallback_rewrite(Extractor().normalize(raw, None, result)).text
     assert "квитки на концерт уже в продажу" in text
-    assert "📅 14 березня 2027" in text
-    assert "📍 Варшава" in text
+    assert "Дата: 14 березня 2027" in text
+    assert "Місце: Варшава" in text
     assert text.rstrip().endswith("#квитки #концерти")
 
 
@@ -245,3 +245,13 @@ def test_untracked_stars_post_uses_stars_style_and_category_hashtag() -> None:
     assert text.startswith("💔 <b>Катерина Кухар")
     assert "#новини" not in text
     assert text.rstrip().endswith("#стосунки")
+
+
+def test_formatter_strips_emoji_icons_by_default() -> None:
+    from app.models import NormalizedItem, RewriteResult
+    from app.services.formatter import TelegramFormatter
+
+    item = NormalizedItem(source_name="x", title="t", url="https://e.com", canonical_url="https://e.com", fingerprint="f", similarity_key="t")
+    rewrite = RewriteResult(hook="h", text="💔 <b>Заголовок</b>\n\n▪️ факт\n\n#стосунки", short_title="t", hashtags=[])
+    assert TelegramFormatter("stars").format_post(item, rewrite) == "<b>Заголовок</b>\n\nфакт\n\n#стосунки"
+    assert "💔" in TelegramFormatter("stars", post_emojis=True).format_post(item, rewrite)

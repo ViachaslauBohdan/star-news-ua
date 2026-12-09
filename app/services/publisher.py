@@ -19,7 +19,7 @@ class Publisher:
     def __init__(self, settings: Settings, db: Database):
         self.settings = settings
         self.db = db
-        self.formatter = TelegramFormatter(settings.content_scope)
+        self.formatter = TelegramFormatter(settings.content_scope, post_emojis=settings.post_emojis)
         self.client = TelegramBotClient(settings.telegram_bot_token, dry_run=settings.dry_run)
         self.monetization = MonetizationService(settings, db, client=self.client)
         self._affiliate_rules = parse_affiliate_rules(settings.affiliate_params_json)

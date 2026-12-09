@@ -4,14 +4,16 @@ import html
 
 from app.models import NormalizedItem, RewriteResult
 from app.services.news_format import sanitize_news_copy
+from app.utils.text import strip_emojis
 
 
 class TelegramFormatter:
-    def __init__(self, content_scope: str = "stars"):
+    def __init__(self, content_scope: str = "stars", post_emojis: bool = False):
         self.content_scope = content_scope
+        self.post_emojis = post_emojis
 
     def format_post(self, item: NormalizedItem, rewrite: RewriteResult) -> str:
-        text = rewrite.text
+        text = rewrite.text if self.post_emojis else strip_emojis(rewrite.text)
         if self.content_scope in {"ukraine_news", "stars"}:
             text = sanitize_news_copy(text)
             if len(text) <= 3900:

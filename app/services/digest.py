@@ -8,6 +8,7 @@ from app.db import Database
 from app.services.news_format import _clean_source_headline
 from app.telegram.bot_client import TelegramBotClient
 from app.utils.dates import KYIV_TZ
+from app.utils.text import strip_emojis
 from app.utils.text import truncate
 
 
@@ -79,6 +80,8 @@ class DigestService:
             return {"published": False, "reason": "not_enough_items", "count": len(items), "slot": clean_slot}
 
         text = self.build_digest_html(clean_slot, items)
+        if text and not self.settings.post_emojis:
+            text = strip_emojis(text)
         target_chat = self._target_chat()
         if not text or not target_chat:
             return {"published": False, "reason": "missing_target_or_text", "slot": clean_slot}
