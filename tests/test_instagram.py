@@ -86,7 +86,7 @@ class FakeSession:
 def _settings(**kw) -> Settings:
     base = dict(
         instagram_enabled=True, instagram_user_id="123", instagram_access_token="EAAtest",
-        github_token="gh", github_repository="o/r", app_profile="stars",
+        github_token="gh", github_repository="o/r", app_profile="stars", dry_run=False,
     )
     base.update(kw)
     return Settings(**base)
