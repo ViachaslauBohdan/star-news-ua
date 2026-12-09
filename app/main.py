@@ -12,6 +12,7 @@ from app.db import Database
 from app.logging_config import configure_logging
 from app.services.analytics import AnalyticsService
 from app.services.digest import DigestService
+from app.services.instagram import InstagramMirror
 from app.services.monetization import MonetizationService
 from app.services.source_runner import SourceRunner, run_forever
 
@@ -90,6 +91,8 @@ async def async_main() -> None:
             enable_telegram_public_sources=settings.enable_telegram_public_sources,
         )
         settings = apply_panel_settings(settings, db.get_channel_settings())
+        if args.command in {"scan-once", "publish-one", "publish-ready", "run"}:
+            await asyncio.to_thread(InstagramMirror(settings, db).check_account)
 
         if args.command == "init-db":
             print(f"Database initialized at {settings.db_path}")

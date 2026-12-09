@@ -145,7 +145,38 @@ class InstagramMirror:
         else:
             log.warning("instagram_token_refresh_failed", status=resp.status_code)
 
-    # ---- public entry point -------------------------------------------------------------
+    def _load_token(self) -> None:
+        if not self._token_loaded:
+            self.settings = self.settings.model_copy(update={"instagram_access_token": self._current_token()})
+            self._token_loaded = True
+            self._maybe_refresh_token()
+
+    # ---- public entry points ------------------------------------------------------------
+    def check_account(self, every_hours: int = 6) -> str | None:
+        """Log which Instagram account the token posts to; also catches a dead token early.
+
+        Runs at most every few hours (and right away after the token changes), publishes nothing.
+        """
+        if not self.enabled:
+            return None
+        stored = self.db.get_channel_settings("instagram_check")
+        checked_at = stored.get("checked_at")
+        if checked_at and stored.get("source_token_tail") == self._source_token[-8:]:
+            if datetime.now(UTC) - datetime.fromisoformat(checked_at) < timedelta(hours=every_hours):
+                return None
+        try:
+            self._load_token()
+            username = self._call("GET", self.settings.instagram_user_id, fields="username").get("username")
+        except Exception as exc:
+            log.warning("instagram_account_check_failed", error=str(exc)[:500])
+            return None
+        self.db.save_channel_settings(
+            {"checked_at": datetime.now(UTC).isoformat(), "source_token_tail": self._source_token[-8:], "username": username},
+            key="instagram_check",
+        )
+        log.info("instagram_account", username=username, user_id=self.settings.instagram_user_id)
+        return username
+
     def mirror(self, item_id: int, item: NormalizedItem, telegram_text: str, image_url: str | None) -> str | None:
         if not self.enabled:
             return None
@@ -157,10 +188,7 @@ class InstagramMirror:
             log.info("instagram_skipped", reason=reason, item_id=item_id)
             return None
         try:
-            if not self._token_loaded:
-                self.settings = self.settings.model_copy(update={"instagram_access_token": self._current_token()})
-                self._token_loaded = True
-                self._maybe_refresh_token()
+            self._load_token()
             jpeg = to_instagram_jpeg(self._download(image_url))
             public_url = self._host_image(item_id, jpeg)
             media_id = self._publish(public_url, instagram_caption(telegram_text, item))

@@ -111,3 +111,32 @@ def test_mirror_disabled_or_without_image_does_nothing(tmp_path: Path) -> None:
     assert InstagramMirror(_settings(instagram_enabled=False), db, session=session).mirror(1, _item(), TG_TEXT, "https://i") is None
     assert InstagramMirror(_settings(), db, session=session).mirror(1, _item(), TG_TEXT, None) is None
     assert session.calls == []
+
+
+class AccountSession(FakeSession):
+    def request(self, method, url, **kw):
+        self.calls.append((method, url))
+        if url.endswith("/123"):
+            return FakeResponse(200, {"username": "zirkiua", "id": "123"})
+        return FakeResponse(400, {"error": {"message": "Invalid OAuth access token"}})
+
+
+def test_check_account_logs_username_once_then_waits(tmp_path: Path) -> None:
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    session = AccountSession()
+    assert InstagramMirror(_settings(), db, session=session).check_account() == "zirkiua"
+    assert db.get_channel_settings("instagram_check")["username"] == "zirkiua"
+    # next run within the window makes no request
+    assert InstagramMirror(_settings(), db, session=session).check_account() is None
+    assert len(session.calls) == 1
+    # a new token is checked right away
+    assert InstagramMirror(_settings(instagram_access_token="EAAnewtoken"), db, session=session).check_account() == "zirkiua"
+
+
+def test_check_account_survives_bad_token(tmp_path: Path) -> None:
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    bad = _settings(instagram_user_id="999")
+    assert InstagramMirror(bad, db, session=AccountSession()).check_account() is None
+    assert db.get_channel_settings("instagram_check") == {}
