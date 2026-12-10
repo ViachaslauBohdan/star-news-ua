@@ -125,6 +125,8 @@ DEFAULT_TRACKED_ENTITIES = [
     {"name": "Аннетта Барсівна", "category": "blogger", "priority": "P1", "aliases": ["Аннетта Барсівна", "Аннетта Барсовна", "Барсівн*"]},
     {"name": "Раміна Есхакзай", "category": "blogger", "priority": "P1", "aliases": ["Раміна Есхакзай", "Рамина Эсхакзай", "Ramina Eskhakzai", "Есхакзай", "Эсхакзай"]},
     {"name": "Аліна Доротюк", "category": "blogger", "priority": "P1", "aliases": ["Аліна Доротюк", "Алина Доротюк", "Доротюк"]},
+    {"name": "Єва Коршик", "category": "blogger", "priority": "P1", "aliases": ["Єва Коршик", "Ева Коршик", "Eva Korshyk", "Eva Korshik", "Коршик"]},
+    {"name": "001k", "category": "blogger", "priority": "P1", "aliases": ["001k", "001K", "001к", "001К"]},
     {"name": "Олександр Пономарьов", "category": "singer", "priority": "P1", "aliases": ["Олександр Пономарьов", "Александр Пономарев", "Пономарьов*"]},
     {"name": "Віра Брежнєва", "category": "singer", "priority": "P1", "aliases": ["Віра Брежнєва", "Вера Брежнева", "Брежнєв*", "Брежнев*"]},
     {"name": "Антоніна Хижняк", "category": "actor", "priority": "P1", "aliases": ["Антоніна Хижняк", "Антонина Хижняк", "Тоня Хижняк"]},
