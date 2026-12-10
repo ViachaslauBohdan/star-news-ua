@@ -59,6 +59,8 @@ class TrackedEntity(BaseModel):
     entity_type: str = "person"
     aliases: list[str] = Field(default_factory=list)
     is_active: bool = True
+    category: str = "other"
+    priority: str = "P2"
 
 
 class RelevanceResult(BaseModel):

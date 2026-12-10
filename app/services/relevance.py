@@ -191,7 +191,27 @@ class RelevanceEngine:
                 reasons.append(f"matched:{entity.name}")
 
         category = item.metadata.get("category_hint") or self.assign_category(haystack)
+        if matched and self.content_scope == "stars" and item.metadata.get("source_kind") != "ticket":
+            # Whitelist rule: a name on the list is not news by itself. P1 needs a real topic or the name
+            # in the headline; P2 only with the name in the headline (a significant story about them).
+            title_norm = normalize_for_match(item.title)
+            by_name = {e.name: e for e in self.tracked_entities}
+
+            def _in_title(name: str) -> bool:
+                entity = by_name[name]
+                return any(self._contains_alias(title_norm, a) for a in [entity.name, *entity.aliases])
+
+            kept = [
+                name for name in matched
+                if _in_title(name) or (by_name[name].priority == "P1" and category != "other")
+            ]
+            if kept != matched:
+                reasons.append("whitelist:passing_mention_dropped")
+            matched = kept
         score = self._score(item, matched, category)
+        if matched and any(e.priority == "P1" for e in self.tracked_entities if e.name in matched):
+            score = min(score + 5, 100)
+            reasons.append("whitelist:p1")
         is_aggregator_item = self.content_scope == "ukraine_news" and self._looks_like_news_item(item)
         if is_aggregator_item and not matched:
             score = max(score, self._aggregator_score(item, category))
@@ -335,6 +355,10 @@ class RelevanceEngine:
         return " тест " not in f" {title} "
 
     def _contains_alias(self, haystack: str, alias: str) -> bool:
+        if alias.endswith("*"):
+            # Stem alias: "Дурнєв*" also matches Дурнєва / Дурнєву / Дурнєвим (Ukrainian cases).
+            stem = normalize_for_match(alias[:-1])
+            return bool(stem) and re.search(rf"(?<!\w){re.escape(stem)}\w{{0,3}}(?!\w)", haystack, re.UNICODE) is not None
         normalized_alias = normalize_for_match(alias)
         if not normalized_alias:
             return False

@@ -53,7 +53,7 @@ jobs:
       SHOW_SOURCE_INLINE_BUTTON: "false"
       DELAYED_PUBLISH_SECONDS: "180"
       MIN_POST_INTERVAL_MINUTES: "20"
-      STARS_REQUIRE_TRACKED_ENTITY: "false"
+      STARS_REQUIRE_TRACKED_ENTITY: "true"  # editorial whitelist: every post is about someone on the list
       URGENT_POST_INTERVAL_MINUTES: "10"
       MAX_PUBLISH_PER_RUN: "1"
       MAX_ITEM_AGE_HOURS: "8"

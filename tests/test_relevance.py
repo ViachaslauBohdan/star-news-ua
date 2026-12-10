@@ -297,3 +297,50 @@ def test_panel_settings_override_env_and_sources(tmp_path) -> None:
     assert settings.min_post_interval_minutes == 45
     assert settings.post_emojis is False
     assert names[0] not in [row["name"] for row in db.get_enabled_sources()]
+
+
+def _whitelist_engine():
+    from app.constants import DEFAULT_TRACKED_ENTITIES
+    from app.models import TrackedEntity
+    from app.services.relevance import RelevanceEngine
+
+    entities = [TrackedEntity(name=e["name"], aliases=e["aliases"], category=e["category"], priority=e["priority"])
+                for e in DEFAULT_TRACKED_ENTITIES]
+    return RelevanceEngine(entities, content_scope="stars", require_tracked_entity=True)
+
+
+def _wl_raw(title: str, snippet: str = ""):
+    from app.models import RawItem
+    return RawItem(source_name="TSN Glamur", source_url="https://tsn.ua", title=title,
+                   url="https://tsn.ua/glamur/x", snippet=snippet)
+
+
+def test_whitelist_has_no_duplicate_names_and_marks_priorities() -> None:
+    from app.constants import DEFAULT_TRACKED_ENTITIES
+    names = [e["name"] for e in DEFAULT_TRACKED_ENTITIES]
+    assert len(names) == len(set(names))
+    assert all(e["priority"] in {"P1", "P2"} for e in DEFAULT_TRACKED_ENTITIES)
+    by = {e["name"]: e for e in DEFAULT_TRACKED_ENTITIES}
+    assert by["Юлія Верба"]["priority"] == "P1" and by["Олександр Усик"]["priority"] == "P2"
+
+
+def test_stem_alias_matches_ukrainian_cases() -> None:
+    result = _whitelist_engine().analyze(_wl_raw("Дружина Олексія Дурнєва показала нове фото з відпочинку"))
+    assert result.is_relevant and "Олексій Дурнєв" in result.matched_entities
+    assert "whitelist:p1" in result.reasons
+
+
+def test_passing_mention_is_not_news() -> None:
+    # P2 name only in the body: dropped
+    result = _whitelist_engine().analyze(
+        _wl_raw("Українська співачка вийшла заміж за бізнесмена", "На весіллі був і Сергій Притула")
+    )
+    assert "Сергій Притула" not in result.matched_entities
+    # P2 in the headline: a story about them
+    result = _whitelist_engine().analyze(_wl_raw("Сергій Притула вперше показав доньку"))
+    assert result.is_relevant and result.matched_entities == ["Сергій Притула"]
+
+
+def test_whitelist_mode_rejects_showbiz_without_listed_person() -> None:
+    result = _whitelist_engine().analyze(_wl_raw("Відома акторка серіалу розлучилася з чоловіком після 10 років шлюбу"))
+    assert not result.is_relevant

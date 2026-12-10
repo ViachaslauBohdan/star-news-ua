@@ -580,6 +580,7 @@ class SourceRunner:
         if quiet_now and self.settings.instagram_during_quiet_hours:
             await self._instagram_quiet_hours_post(stats, published_urls, published_sim_keys, fuzzy_limit)
 
+        p1_names = {e.name for e in self.db.get_tracked_entities() if e.priority == "P1"}
         attempted = 0
         while True:
             if max_items is not None and attempted >= max_items:
@@ -592,10 +593,12 @@ class SourceRunner:
             candidates = self.db.ready_items_for_publish(limit=max(wave_size * 20, 100))
             if not candidates:
                 break
-            # Put breaking/corroborated (score >= 100 or emergency) at the very front while keeping newest-first within tiers.
+            # Put breaking/corroborated (score >= 100 or emergency) at the very front, then whitelist P1 stories,
+            # keeping newest-first within tiers.
             candidates.sort(
                 key=lambda pair: (
                     1 if (self._is_breaking_item(pair[1]) or pair[1].relevance_score >= 100) else 0,
+                    1 if p1_names.intersection(pair[1].matched_entities or []) else 0,
                     (pair[1].published_at or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
                     if pair[1].published_at
                     else datetime.min.replace(tzinfo=UTC),
@@ -725,6 +728,8 @@ class SourceRunner:
             return ticket_has_event_date(item.raw_snippet)
         if item.matched_entities:
             return True
+        if self.settings.stars_require_tracked_entity:
+            return False  # whitelist mode: queued items about nobody on the list are dropped
         raw = RawItem(
             source_name=item.source_name,
             source_url=item.url,

@@ -215,6 +215,8 @@ class Database:
             )
             self._ensure_column(conn, "published_posts", "post_type", "TEXT NOT NULL DEFAULT 'organic'")
             self._ensure_column(conn, "sources", "priority", "INTEGER NOT NULL DEFAULT 50")
+            self._ensure_column(conn, "tracked_entities", "category", "TEXT NOT NULL DEFAULT 'other'")
+            self._ensure_column(conn, "tracked_entities", "priority", "TEXT NOT NULL DEFAULT 'P2'")
             self._ensure_column(conn, "sources", "credibility_score", "INTEGER NOT NULL DEFAULT 70")
             self._ensure_column(conn, "sources", "entertainment_bias_score", "INTEGER NOT NULL DEFAULT 70")
             self._ensure_column(conn, "discovered_items", "primary_entity", "TEXT")
@@ -277,6 +279,8 @@ class Database:
                 )
                 """
             )
+            conn.execute("ALTER TABLE tracked_entities ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'other'")
+            conn.execute("ALTER TABLE tracked_entities ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'P2'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_discovered_status ON discovered_items(status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_discovered_similarity ON discovered_items(similarity_key)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_discovered_canonical ON discovered_items(canonical_url)")
@@ -457,11 +461,17 @@ class Database:
                     cur.executemany(
                         """
                         INSERT INTO tracked_entities
-                        (name, entity_type, aliases_json, is_active, created_at)
-                        VALUES (%s, 'person', %s, TRUE, %s)
-                        ON CONFLICT (name) DO NOTHING
+                        (name, entity_type, aliases_json, is_active, created_at, category, priority)
+                        VALUES (%s, 'person', %s, TRUE, %s, %s, %s)
+                        ON CONFLICT (name) DO UPDATE SET
+                            aliases_json = EXCLUDED.aliases_json,
+                            category = EXCLUDED.category,
+                            priority = EXCLUDED.priority
                         """,
-                        [(entity["name"], Json(entity["aliases"]), now_iso) for entity in DEFAULT_TRACKED_ENTITIES],
+                        [
+                            (e["name"], Json(e["aliases"]), now_iso, e.get("category", "other"), e.get("priority", "P2"))
+                            for e in DEFAULT_TRACKED_ENTITIES
+                        ],
                     )
             else:
                 conn.executemany(
@@ -485,13 +495,20 @@ class Database:
                 )
                 conn.executemany(
                     """
-                    INSERT OR IGNORE INTO tracked_entities
-                    (name, entity_type, aliases_json, is_active, created_at)
-                    VALUES (?, 'person', ?, 1, ?)
+                    INSERT INTO tracked_entities
+                    (name, entity_type, aliases_json, is_active, created_at, category, priority)
+                    VALUES (?, 'person', ?, 1, ?, ?, ?)
+                    ON CONFLICT (name) DO UPDATE SET
+                        aliases_json = excluded.aliases_json,
+                        category = excluded.category,
+                        priority = excluded.priority
                     """,
                     [
-                        (entity["name"], json.dumps(entity["aliases"], ensure_ascii=False), now_iso)
-                        for entity in DEFAULT_TRACKED_ENTITIES
+                        (
+                            e["name"], json.dumps(e["aliases"], ensure_ascii=False), now_iso,
+                            e.get("category", "other"), e.get("priority", "P2"),
+                        )
+                        for e in DEFAULT_TRACKED_ENTITIES
                     ],
                 )
 
@@ -640,6 +657,8 @@ class Database:
                 entity_type=row["entity_type"],
                 aliases=row["aliases_json"] if isinstance(row["aliases_json"], list) else json.loads(row["aliases_json"]),
                 is_active=bool(row["is_active"]),
+                category=(row["category"] if "category" in row.keys() else None) or "other",
+                priority=(row["priority"] if "priority" in row.keys() else None) or "P2",
             )
             for row in rows
         ]
