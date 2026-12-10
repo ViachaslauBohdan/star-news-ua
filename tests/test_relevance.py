@@ -368,3 +368,37 @@ def test_retired_duplicates_are_switched_off(tmp_path) -> None:
     active = {e.name: e for e in db.get_tracked_entities()}
     assert "Катя Осадча" not in active
     assert active["Kateryna Osadcha"].priority == "P1" and active["Kateryna Osadcha"].category == "tv"
+
+
+def test_industry_entities_need_an_event_story() -> None:
+    engine = _whitelist_engine()
+    concert = engine.analyze(_wl_raw(
+        "Atlas Weekend оголосив дати фестивалю 2027", "Фестиваль відбудеться в Києві, квитки на концерт уже в продажу."))
+    assert concert.is_relevant and concert.main_entity == "Atlas Weekend"
+    from app.services.stars_editorial import entity_hashtag
+    assert entity_hashtag("Atlas Weekend") == "#AtlasWeekend"
+
+    venue_shelter = engine.analyze(_wl_raw(
+        "У Києві пролунали вибухи", "Люди ховалися в укритті біля Палацу спорту під час повітряної тривоги."))
+    assert "Палац спорту" not in venue_shelter.matched_entities
+
+    venue_concert = engine.analyze(_wl_raw(
+        "Великий концерт у Палаці спорту", "Артисти виступлять із концертом, квитки вже у продажу."))
+    assert "Палац спорту" in venue_concert.matched_entities
+
+
+def test_star_beats_venue_as_main_entity() -> None:
+    engine = _whitelist_engine()
+    result = engine.analyze(_wl_raw(
+        "Джеррі Хейл дасть концерт у Палаці спорту", "Співачка анонсувала великий сольний концерт, квитки в продажу."))
+    assert result.main_entity == "Jerry Heil"
+    assert "Палац спорту" in result.matched_entities
+
+
+def test_ticket_listing_with_only_venue_or_seller_is_dropped() -> None:
+    from app.models import RawItem
+    engine = _whitelist_engine()
+    raw = RawItem(source_name="Karabas Concerts", source_url="https://karabas.com", title="Вечір романсів",
+                  url="https://karabas.com/x", snippet="15 грудня 2026, 19:00, Палац спорту, Київ. Karabas",
+                  metadata={"source_kind": "ticket"})
+    assert not engine.analyze(raw).is_relevant

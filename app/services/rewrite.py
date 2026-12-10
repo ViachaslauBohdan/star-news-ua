@@ -527,7 +527,7 @@ class RewriteService:
     ) -> str:
         icon = self._stars_icon(category, f"{entity} {event} {fact_block}")
         headline = self._star_html_headline(entity, event, category)
-        if self._names_a_listed_star(item, event):
+        if self._names_a_listed_star(item, event) or self._is_industry_entity(entity):
             headline = event[:1].upper() + event[1:]  # the name is already in the headline: no "Name:" prefix
         lines = [f"{icon} <b>{self._html(headline)}</b>"]
         if self._is_ticket_listing(item):
@@ -553,6 +553,14 @@ class RewriteService:
         if not q or any(q in text for text in self.recent_texts):
             q = stars_editorial.pick_question(item, fmt, self.recent_texts)
         return f"<i>{self._html(q)}</i>"
+
+    @staticmethod
+    def _is_industry_entity(name: str) -> bool:
+        # A venue or festival is not a "Name:" headline prefix: the event text carries the story.
+        return any(
+            e["name"] == name and e.get("category") in {"organizer", "festival", "venue"}
+            for e in DEFAULT_TRACKED_ENTITIES
+        )
 
     def _names_a_listed_star(self, item: NormalizedItem, text: str) -> bool:
         from app.services.relevance import RelevanceEngine

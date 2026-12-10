@@ -50,6 +50,10 @@ OFF_TOPIC_TITLE_TOKENS = (
 )
 
 
+# Event-industry entities on the Stars list (not people).
+INDUSTRY_CATEGORIES = {"organizer", "festival", "venue"}
+EVENT_CATEGORIES = {"concerts", "releases", "charity"}
+
 OPEN_SCOPE_BLOCKED_CATEGORIES = {
     "war",
     "politics",
@@ -201,13 +205,31 @@ class RelevanceEngine:
                 entity = by_name[name]
                 return any(self._contains_alias(title_norm, a) for a in [entity.name, *entity.aliases])
 
-            kept = [
-                name for name in matched
-                if _in_title(name) or (by_name[name].priority == "P1" and category != "other")
-            ]
+            def _keep(name: str) -> bool:
+                entity = by_name[name]
+                if entity.category in INDUSTRY_CATEGORIES:
+                    # Organizers, festivals and venues: news only when the story is about an event.
+                    # A venue name alone (a shelter, a football match at a stadium) is not showbiz.
+                    if category in EVENT_CATEGORIES:
+                        return True
+                    return entity.category != "venue" and _in_title(name) and category not in OPEN_SCOPE_BLOCKED_CATEGORIES
+                return _in_title(name) or (entity.priority == "P1" and category != "other")
+
+            kept = [name for name in matched if _keep(name)]
             if kept != matched:
                 reasons.append("whitelist:passing_mention_dropped")
             matched = kept
+        elif matched and self.content_scope == "stars":
+            # Ticket listings: every one names a venue and a seller, so neither alone makes it news.
+            by_name = {e.name: e for e in self.tracked_entities}
+            kept = [name for name in matched if by_name[name].category not in {"venue", "organizer"}]
+            if kept != matched:
+                reasons.append("whitelist:venue_only_ticket_dropped")
+            matched = kept
+        if matched:
+            # People first: the main entity (headline, hashtag) is a star whenever one is named.
+            cats = {e.name: e.category for e in self.tracked_entities}
+            matched.sort(key=lambda name: cats.get(name) in INDUSTRY_CATEGORIES)
         score = self._score(item, matched, category)
         if matched and any(e.priority == "P1" for e in self.tracked_entities if e.name in matched):
             score = min(score + 5, 100)

@@ -117,6 +117,10 @@ def _ukrainian_name(name: str) -> str:
 
 
 def entity_hashtag(name: str) -> str:
+    entity = next((e for e in DEFAULT_TRACKED_ENTITIES if e["name"] == name), None)
+    if entity and entity.get("category") in {"organizer", "festival", "venue"}:
+        # Brands keep their own spelling: #AtlasWeekend, #ПалацСпорту.
+        return "#" + "".join(ch for ch in name if ch.isalnum() or ch == "_")
     # Stage names stay as they are (#MONATIK, #YAKTAK); full names use the Ukrainian spelling (#ТінаКароль).
     if " " not in name and len(name) > 3:
         return "#" + "".join(ch for ch in name if ch.isalnum() or ch == "_")
