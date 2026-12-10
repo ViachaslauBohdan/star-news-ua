@@ -90,6 +90,8 @@ def category_hashtag_line(item: NormalizedItem, content_scope: str) -> str:
 
     if content_scope == "ukraine_news":
         return news_hashtag_for_category(item.category)
+    from app.services.stars_editorial import stars_hashtags
+
     if "source_kind=ticket" in (item.raw_body or ""):
-        return "#квитки #концерти"
-    return STARS_CATEGORY_HASHTAGS.get(item.category, "#шоубіз")
+        return stars_hashtags(item, "#квитки #концерти")
+    return stars_hashtags(item, STARS_CATEGORY_HASHTAGS.get(item.category, "#шоубіз"))

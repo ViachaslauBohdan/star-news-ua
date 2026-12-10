@@ -232,7 +232,8 @@ def test_ticket_post_explains_concert_and_has_ticket_hashtag() -> None:
     assert "квитки на концерт уже в продажу" in text
     assert "Дата: 14 березня 2027" in text
     assert "Місце: Варшава" in text
-    assert text.rstrip().endswith("#квитки #концерти")
+    assert text.rstrip().splitlines()[-1] == "#квитки #концерти #MONATIK"
+    assert "<i>Підете на концерт?</i>" in text or "<i>Яку пісню найбільше чекаєте почути наживо?</i>" in text
 
 
 def test_untracked_stars_post_uses_stars_style_and_category_hashtag() -> None:
@@ -244,7 +245,7 @@ def test_untracked_stars_post_uses_stars_style_and_category_hashtag() -> None:
     text = RewriteService(content_scope="stars")._fallback_rewrite(Extractor().normalize(raw, None, engine.analyze(raw))).text
     assert text.startswith("💔 <b>Катерина Кухар")
     assert "#новини" not in text
-    assert text.rstrip().endswith("#стосунки")
+    assert text.rstrip().splitlines()[-1] == "#стосунки #шоубіз"
 
 
 def test_formatter_strips_emoji_icons_by_default() -> None:
@@ -273,7 +274,7 @@ def test_formatter_layouts_and_category_hashtag() -> None:
     detailed = TelegramFormatter("stars", post_format="detailed", category_hashtags=True).format_post(item, rewrite)
     standard = TelegramFormatter("stars", post_format="standard", category_hashtags=True).format_post(item, rewrite)
     short = TelegramFormatter("stars", post_format="short", category_hashtags=False).format_post(item, rewrite)
-    assert "цитата" in detailed and detailed.endswith("#стосунки") and "#старий" not in detailed
+    assert "цитата" in detailed and detailed.splitlines()[-1].startswith("#стосунки") and "#старий" not in detailed
     assert "факт один" in standard and "факт два" not in standard and "цитата" not in standard
     assert short.startswith("<b>Заголовок</b>\n\nБільше в джерелі") and "#" not in short.split("</a></b>")[-1]
 

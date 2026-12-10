@@ -9,7 +9,11 @@ import structlog
 
 from app.constants import DEFAULT_TRACKED_ENTITIES
 from app.models import NormalizedItem, RewriteResult
+from app.services import stars_editorial
+from app.utils.text import normalize_for_match, strip_emojis
 from app.prompts import (
+    STARS_EDITORIAL_SYSTEM_PROMPT,
+    STARS_EDITORIAL_USER_PROMPT,
     NEWS_REWRITE_SYSTEM_PROMPT,
     NEWS_REWRITE_USER_PROMPT,
     NEWS_SHOTS_UK,
@@ -93,6 +97,8 @@ class RewriteService:
         self.model = model
         self.content_scope = content_scope
         self.base_url = (base_url or "").strip()
+        # Texts of the latest published posts (set by the runner): keeps closing questions from repeating.
+        self.recent_texts: list[str] = []
 
     def _is_ukraine_news(self, item: NormalizedItem) -> bool:
         return self.content_scope == "ukraine_news"
@@ -128,7 +134,17 @@ class RewriteService:
             )
             temperature = 0.55
         else:
-            if item.matched_entities:
+            if item.matched_entities and not self._is_ticket_listing(item):
+                system_prompt = STARS_EDITORIAL_SYSTEM_PROMPT
+                user_prompt = STARS_EDITORIAL_USER_PROMPT.format(
+                    title=item.title,
+                    snippet=snippet,
+                    source=item.source_name,
+                    entities=", ".join(item.matched_entities),
+                    format=stars_editorial.detect_format(item),
+                    recent_questions="; ".join(self._recent_questions()) or "немає",
+                )
+            elif item.matched_entities:
                 system_prompt = STARS_JSON_SYSTEM_PROMPT
                 user_prompt = (
                     STARS_JSON_USER_PROMPT_BODY.format(
@@ -170,6 +186,41 @@ class RewriteService:
         )
         payload = json.loads(response.choices[0].message.content or "{}")
         return self._coerce_result(payload, item)
+
+    def _recent_questions(self) -> list[str]:
+        out = []
+        for text in self.recent_texts:
+            for line in text.splitlines():
+                clean = re.sub(r"<[^>]+>", "", line).strip()
+                if clean.endswith("?") and len(clean) < 140:
+                    out.append(html.unescape(clean))
+        return out[:8]
+
+    def _rewrite_result_from_editorial_json(self, payload: dict[str, Any], item: NormalizedItem) -> RewriteResult | None:
+        def field(key: str) -> str:
+            value = payload.get(key)
+            if value is None or str(value).strip().casefold() in {"null", "none", ""}:
+                return ""
+            return self._clean_text(strip_emojis(str(value)))
+
+        headline, lead = field("headline"), field("lead")
+        if not headline or not lead:
+            return None
+        lines = [f"<b>{self._html(headline)}</b>", self._html(lead)]
+        for key in ("context", "reaction"):
+            if field(key):
+                lines.append(self._html(field(key)))
+        lines.append(self._engagement_question(item, field("question") or None))
+        source = self._html_source_link(item)
+        brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
+        lines.append(f"{source} · {brand}" if source else brand)
+        lines.append(self._stars_category_hashtags(item))
+        return RewriteResult(
+            hook=headline,
+            text="\n\n".join(line for line in lines if line.strip()),
+            short_title=truncate(headline, 90),
+            hashtags=[],
+        )
 
     def _sanitize_openai_post_text(self, text: str) -> str:
         lines = []
@@ -340,6 +391,11 @@ class RewriteService:
                 return llm_news
             return self._fallback_rewrite(item)
 
+        if item.matched_entities and payload.get("headline") and payload.get("lead"):
+            editorial = self._rewrite_result_from_editorial_json(payload, item)
+            if editorial:
+                return editorial
+
         if item.matched_entities and self._is_stars_llm_json_payload(payload):
             stars_result = self._rewrite_result_from_stars_json(payload, item)
             if stars_result:
@@ -431,6 +487,7 @@ class RewriteService:
         lines = [f"{icon} <b>{self._html(title)}</b>"]
         if facts:
             lines.append(self._html(facts[0]))
+        lines.append(self._engagement_question(item))
         source = self._html_source_link(item)
         brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
         lines.append(f"{source} · {brand}" if source else brand)
@@ -470,6 +527,8 @@ class RewriteService:
     ) -> str:
         icon = self._stars_icon(category, f"{entity} {event} {fact_block}")
         headline = self._star_html_headline(entity, event, category)
+        if self._names_a_listed_star(item, event):
+            headline = event[:1].upper() + event[1:]  # the name is already in the headline: no "Name:" prefix
         lines = [f"{icon} <b>{self._html(headline)}</b>"]
         if self._is_ticket_listing(item):
             lines = [f"🎤 <b>{self._html(entity)}: квитки на концерт уже в продажу</b>"]
@@ -481,16 +540,36 @@ class RewriteService:
         else:
             body_blocks = self._star_body_blocks(item, headline, event, fact_block, context, consequence, category)
             lines.extend(body_blocks)
+        lines.append(self._engagement_question(item))
         source = self._html_source_link(item)
         brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
         lines.append(f"{source} · {brand}" if source else brand)
         lines.append(self._stars_category_hashtags(item, category))
         return self._finalize_lines(lines)
 
+    def _engagement_question(self, item: NormalizedItem, question: str | None = None) -> str:
+        fmt = stars_editorial.detect_format(item)
+        q = self._clean_text(question or "")
+        if not q or any(q in text for text in self.recent_texts):
+            q = stars_editorial.pick_question(item, fmt, self.recent_texts)
+        return f"<i>{self._html(q)}</i>"
+
+    def _names_a_listed_star(self, item: NormalizedItem, text: str) -> bool:
+        from app.services.relevance import RelevanceEngine
+
+        haystack = normalize_for_match(text)
+        engine = RelevanceEngine([], content_scope="stars")
+        for entity in DEFAULT_TRACKED_ENTITIES:
+            if entity["name"] in item.matched_entities and any(
+                engine._contains_alias(haystack, a) for a in [entity["name"], *entity["aliases"]]
+            ):
+                return True
+        return False
+
     def _stars_category_hashtags(self, item: NormalizedItem, category: str | None = None) -> str:
         if self._is_ticket_listing(item):
-            return "#квитки #концерти"
-        return STARS_CATEGORY_HASHTAGS.get(category or item.category, "#шоубіз")
+            return stars_editorial.stars_hashtags(item, "#квитки #концерти")
+        return stars_editorial.stars_hashtags(item, STARS_CATEGORY_HASHTAGS.get(category or item.category, "#шоубіз"))
 
     def _star_body_blocks(
         self,

@@ -714,6 +714,7 @@ class SourceRunner:
             image_url = self.publisher._image_url(item)
             if not image_url:
                 continue
+            self._refresh_recent_texts()
             rewrite = self.rewriter.rewrite(item)
             text = self.publisher.formatter.format_post(item, rewrite)
             media_id = await asyncio.to_thread(mirror.mirror, item_id, item, text, image_url)
@@ -826,7 +827,14 @@ class SourceRunner:
         with history_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
+    def _refresh_recent_texts(self) -> None:
+        try:
+            self.rewriter.recent_texts = self.db.recent_published_texts(limit=6)
+        except Exception as exc:  # never block publishing on this
+            log.warning("recent_texts_failed", error=str(exc)[:200])
+
     async def _rewrite_and_publish(self, item_id: int, normalized, stats: RunStats) -> None:
+        self._refresh_recent_texts()
         rewrite = self.rewriter.rewrite(normalized)
 
         if self.settings.preview_mode or not (self.settings.auto_publish or self.settings.telegram_admin_chat_id):

@@ -315,7 +315,7 @@ def test_stars_post_uses_stars_template() -> None:
     post = render_stars(item)
     content_lines = [line for line in post.splitlines() if line.strip()]
 
-    assert post.startswith("😳 <b>KAZKA: Олександра Заріцька показала результат схуднення</b>")
+    assert post.startswith("😳 <b>Олександра Заріцька показала результат схуднення</b>")
     assert "💬" not in post
     assert '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>' in post
     assert 'Більше в джерелі: <a href="https://example.com/kazka">UNIAN Lite Stars</a>' in post

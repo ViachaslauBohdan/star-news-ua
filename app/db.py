@@ -1037,6 +1037,16 @@ class Database:
             )
             return int(cur.rowcount or len(dup_ids))
 
+    def recent_published_texts(self, limit: int = 6) -> list[str]:
+        placeholder = "%s" if self.is_postgres else "?"
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT published_text FROM published_posts WHERE published_text IS NOT NULL "
+                f"ORDER BY id DESC LIMIT {placeholder}",
+                (limit,),
+            ).fetchall()
+        return [str(row["published_text"]) for row in rows]
+
     def recent_published_items(self, limit: int = 200) -> list[dict[str, Any]]:
         with self.connect() as conn:
             if self.is_postgres:
