@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.constants import DEFAULT_SOURCES, DEFAULT_TRACKED_ENTITIES
+from app.constants import DEFAULT_SOURCES, DEFAULT_TRACKED_ENTITIES, RETIRED_TRACKED_ENTITIES
 from app.models import ItemStatus, NormalizedItem, TrackedEntity
 
 try:
@@ -473,6 +473,10 @@ class Database:
                             for e in DEFAULT_TRACKED_ENTITIES
                         ],
                     )
+                    cur.execute(
+                        "UPDATE tracked_entities SET is_active = FALSE WHERE name = ANY(%s)",
+                        (list(RETIRED_TRACKED_ENTITIES),),
+                    )
             else:
                 conn.executemany(
                     """
@@ -510,6 +514,10 @@ class Database:
                         )
                         for e in DEFAULT_TRACKED_ENTITIES
                     ],
+                )
+                conn.executemany(
+                    "UPDATE tracked_entities SET is_active = 0 WHERE name = ?",
+                    [(name,) for name in RETIRED_TRACKED_ENTITIES],
                 )
 
     def _ensure_channel_settings_table(self) -> None:

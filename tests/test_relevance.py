@@ -344,3 +344,26 @@ def test_passing_mention_is_not_news() -> None:
 def test_whitelist_mode_rejects_showbiz_without_listed_person() -> None:
     result = _whitelist_engine().analyze(_wl_raw("Відома акторка серіалу розлучилася з чоловіком після 10 років шлюбу"))
     assert not result.is_relevant
+
+
+def test_whitelist_entries_do_not_overlap() -> None:
+    from app.constants import DEFAULT_TRACKED_ENTITIES as E
+    from app.utils.text import normalize_for_match
+    engine = _whitelist_engine()
+    for a in E:
+        names = normalize_for_match(" ".join(x for x in [a["name"], *a["aliases"]] if not x.endswith("*")))
+        for b in E:
+            if a is not b:
+                assert not any(engine._contains_alias(names, al) for al in [b["name"], *b["aliases"]]), (a["name"], b["name"])
+
+
+def test_retired_duplicates_are_switched_off(tmp_path) -> None:
+    from app.db import Database
+    db = Database(tmp_path / "w.db")
+    db.migrate()
+    with db.connect() as conn:
+        conn.execute("INSERT INTO tracked_entities (name, aliases_json, created_at) VALUES ('Катя Осадча', '[]', 'x')")
+    db.seed_defaults("stars")
+    active = {e.name: e for e in db.get_tracked_entities()}
+    assert "Катя Осадча" not in active
+    assert active["Kateryna Osadcha"].priority == "P1" and active["Kateryna Osadcha"].category == "tv"
