@@ -15,6 +15,7 @@ from app.services.digest import DigestService
 from app.services.instagram import InstagramMirror
 from app.services.monetization import MonetizationService
 from app.services.source_runner import SourceRunner, run_forever
+from app.telegram.bot_client import TelegramBotClient
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -78,6 +79,29 @@ def _acquire_run_lock(settings) -> tuple[bool, object | None, str]:
     return True, lock_file, path
 
 
+
+async def _log_telegram_audience(settings, db, every_hours: int = 6) -> None:
+    """Log the channel's subscriber count a few times a day: the growth number to watch."""
+    from datetime import UTC, datetime, timedelta
+
+    import structlog
+
+    stored = db.get_channel_settings("telegram_audience")
+    checked_at = stored.get("checked_at")
+    if checked_at and datetime.now(UTC) - datetime.fromisoformat(checked_at) < timedelta(hours=every_hours):
+        return
+    chat = settings.telegram_channel_id
+    count = await TelegramBotClient(settings.telegram_bot_token, dry_run=settings.dry_run).member_count(chat)
+    if count is None:
+        return
+    history = list(stored.get("history") or [])[-60:]
+    history.append([datetime.now(UTC).date().isoformat(), count])
+    db.save_channel_settings(
+        {"checked_at": datetime.now(UTC).isoformat(), "subscribers": count, "history": history},
+        key="telegram_audience",
+    )
+    structlog.get_logger().info("telegram_audience", channel=chat, subscribers=count)
+
 async def async_main() -> None:
     args = build_parser().parse_args()
     settings = get_settings(args.env_file)
@@ -93,6 +117,7 @@ async def async_main() -> None:
         settings = apply_panel_settings(settings, db.get_channel_settings())
         if args.command in {"scan-once", "publish-one", "publish-ready", "run"}:
             await asyncio.to_thread(InstagramMirror(settings, db).check_account)
+            await _log_telegram_audience(settings, db)
 
         if args.command == "init-db":
             print(f"Database initialized at {settings.db_path}")

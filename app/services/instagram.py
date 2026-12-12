@@ -1,10 +1,12 @@
-"""Mirror Telegram posts to an Instagram professional account (single image + caption).
+"""Mirror high-virality Telegram posts to an Instagram professional account.
 
-Flow per post:
-  1. download the post's image, convert it to an Instagram-safe JPEG (1080px wide, 4:5..1.91:1);
-  2. upload it to the `ig-media` branch of this public repo (raw.githubusercontent.com is the
-     public URL Instagram downloads from);
-  3. create a media container, wait until Instagram has processed it, publish it.
+Supports three viral formats (configured via `INSTAGRAM_FORMAT`):
+  - `carousel` (default): 2-slide branded 1080x1350 (4:5) editorial carousel
+    (Slide 1: full-bleed photo + category badge + 2-tone hook headline;
+     Slide 2: blurred backdrop + full story facts + comment-bait question);
+  - `reels`: 7-second 1080x1920 H.264 zoom Reel (falls back to `carousel` if ffmpeg unavailable);
+  - `card`: single branded 1080x1350 cover card;
+  - `raw`: legacy unbranded photo.
 
 Never raises into the Telegram flow: every failure is logged and skipped.
 """
@@ -14,24 +16,148 @@ from __future__ import annotations
 import base64
 import html
 import io
+import json
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import requests
 import structlog
 
 from app.config import Settings
+from app.constants import DEFAULT_TRACKED_ENTITIES
 from app.db import Database
 from app.models import NormalizedItem
+from app.services.instagram_cards import (
+    ViralCardSpec,
+    clean_card_body,
+    clean_card_headline,
+    render_carousel_slides,
+    render_cover_card,
+    render_reel_mp4,
+)
+from app.services.relevance import is_russian_article
 from app.utils.text import strip_emojis
 
 log = structlog.get_logger()
 
 GRAPH_VERSION = "v21.0"
 CAPTION_LIMIT = 2200
+# Instagram finds posts by hashtags (Telegram has no feed): broad Ukrainian showbiz tags after the post's own.
+DISCOVERY_HASHTAGS = ["#зіркиua", "#українськізірки", "#шоубізнес", "#новинишоубізнесу", "#плітки"]
+TELEGRAM_CTA = "Більше новин першими — у нашому Telegram (посилання в профілі)"
 MIN_RATIO, MAX_RATIO = 4 / 5, 1.91  # width / height allowed for feed photos
 TARGET_WIDTH = 1080
+
+P1_ENTITIES: set[str] = {
+    e["name"] for e in DEFAULT_TRACKED_ENTITIES if e.get("priority") == "P1"
+}
+
+ENTITY_UK_LABELS: dict[str, str] = {
+    e["name"]: next(
+        (a for a in [e["name"], *e.get("aliases", [])] if not a.endswith("*") and re.search(r"[А-Яа-яІіЇїЄєҐґ]", a)),
+        e["name"],
+    )
+    for e in DEFAULT_TRACKED_ENTITIES
+}
+
+# Official public Instagram handles of top Ukrainian stars (without '@') for photo user_tags & mentions.
+STAR_INSTAGRAM_HANDLES: dict[str, str] = {
+    "Jerry Heil": "thejerryheil",
+    "alyona alyona": "alyona.alyona.official",
+    "DOROFEEVA": "nadyadorofeeva",
+    "Tina Karol": "tina_karol",
+    "Anna Trincher": "annatrincher_official",
+    "KOLA": "kola__official",
+    "Olya Polyakova": "polyakovamusic",
+    "Zlata Ognevich": "zlata.ognevich",
+    "MAMARIKA": "mamarika_official",
+    "YAKTAK": "yaktak_official",
+    "Artem Pivovarov": "pivovarovmusic",
+    "MÉLOVIN": "melovin_official",
+    "Klavdia Petrivna": "klavdia_petrivna",
+    "MONATIK": "monatik_official",
+    "Max Barskih": "max_barskih",
+    "NK": "kamenskux",
+    "The Hardkiss": "the_hardkiss",
+    "KAZKA": "kazka.band",
+    "Alina Grosu": "alina_grosu",
+    "Lesia Nikitiuk": "lesia_nikituk",
+    "Natalka Denysenko": "natalkadenisenko",
+    "Taras Tsymbaliuk": "taras.tsymbaliuk",
+    "Hryhorii Reshetnik": "grisha_reshetnik",
+    "Jamala": "jamalajaaa",
+    "Masha Efrosinina": "mashaefrosinina",
+    "LOBODA": "lobodaofficial",
+    "Olia Tsybulska": "cybulskaya",
+    "Nataliia Mohylevska": "nataliya_mogilevskaya",
+    "Volodymyr Ostapchuk": "vova_ostapchuk",
+    "Kateryna Osadcha": "kosadcha",
+    "Yurii Horbunov": "gorbunovyuriy",
+    "Volodymyr Dantes": "vladimirdantes",
+    "Slava Diomin": "slavademin_official",
+    "Hector Jimenez-Bravo": "hectorjimenezbravo",
+    "Ksenia Mishyna": "misha.k.ua",
+    "Dasha Astafieva": "da_astafieva",
+    "Khrystyna Soloviy": "soloviyka",
+    "Міша Лебіга": "misha_lebiga",
+    "Олексій Дурнєв": "aleksey_durnev",
+    "Ніколас Карма": "nicolas_karma_official",
+    "Даша Кацуріна": "dasha_katsurina",
+    "Раміна Есхакзай": "raminalalala",
+    "Олександр Усик": "usykaa",
+    "Еліна Світоліна": "elisvitolina",
+    "Ярослава Магучіх": "rosya_dp",
+}
+
+_NUMBERS_OR_MONEY_RE = re.compile(r"\b\d+\s*(тис|млн|грн|\$|дол|євро|кг|рік|років|місяц)", re.IGNORECASE)
+_QUOTE_RE = re.compile(r"[«\"„].{4,80}[»\"”]")
+
+
+def instagram_virality_score(item: NormalizedItem) -> int:
+    """Estimate 0..100 cold-feed virality potential on Instagram."""
+    if is_russian_article(item.title, item.raw_snippet):
+        return 0
+    if "source_kind=ticket" in (item.raw_body or ""):
+        return 15  # Ticket price tables are useful in Telegram, but low-reach in IG Explore.
+
+    base_by_category = {
+        "emergency": 76,
+        "scandal": 74,
+        "relationships": 66,
+        "money": 66,
+        "social": 58,
+        "tv": 56,
+        "interviews": 52,
+        "lifestyle": 50,
+        "releases": 46,
+        "concerts": 45,
+        "charity": 46,
+    }
+    score = base_by_category.get(item.category, 44)
+    entities = item.matched_entities or ([item.primary_entity] if item.primary_entity else [])
+    if any(e in P1_ENTITIES for e in entities):
+        score += 14
+    if len(entities) >= 2:
+        score += 8
+    text = f"{item.title or ''} {item.raw_snippet or ''}"
+    if _QUOTE_RE.search(item.title or ""):
+        score += 7
+    if _NUMBERS_OR_MONEY_RE.search(text):
+        score += 6
+    if item.relevance_score >= 85:
+        score += 5
+    return min(score, 100)
+
+
+def matched_star_handles(item: NormalizedItem) -> list[str]:
+    handles: list[str] = []
+    for ent in item.matched_entities or ([item.primary_entity] if item.primary_entity else []):
+        handle = STAR_INSTAGRAM_HANDLES.get(ent or "")
+        if handle and handle not in handles:
+            handles.append(handle)
+    return handles[:3]
 
 
 def instagram_caption(telegram_text: str, item: NormalizedItem) -> str:
@@ -49,10 +175,56 @@ def instagram_caption(telegram_text: str, item: NormalizedItem) -> str:
     body = [b for b in blocks if not b.startswith("#")]
     if item.source_name:
         body.append(f"Джерело: {item.source_name}")
-    caption = "\n\n".join([*body, *hashtags])
+    body.append(TELEGRAM_CTA)
+    own = " ".join(hashtags).split()
+    tags = own + [t for t in DISCOVERY_HASHTAGS if t not in own]
+    caption = "\n\n".join([*body, " ".join(tags)] if tags else body)
     if len(caption) > CAPTION_LIMIT:
         caption = caption[: CAPTION_LIMIT - 1].rstrip() + "…"
     return caption
+
+
+def _extract_spec_from_telegram(telegram_text: str, item: NormalizedItem) -> ViralCardSpec:
+    plain_blocks: list[str] = []
+    question = ""
+    for raw_block in (telegram_text or "").split("\n\n"):
+        lowered = raw_block.casefold()
+        if "більше в джерелі" in lowered or "t.me/" in lowered:
+            continue
+        clean = html.unescape(re.sub(r"<[^>]+>", "", strip_emojis(raw_block))).strip()
+        if not clean or clean.startswith("#"):
+            continue
+        if clean.endswith("?") and len(clean) < 140:
+            question = clean
+        else:
+            plain_blocks.append(clean)
+
+    headline = clean_card_headline(plain_blocks[0] if plain_blocks else item.title)
+    raw_body = " ".join(plain_blocks[1:]) if len(plain_blocks) > 1 else (item.raw_snippet or "")
+    body = clean_card_body(raw_body, headline=headline) or clean_card_body(item.raw_snippet or "", headline=headline)
+    if not question:
+        question = _contextual_debate_question(item)
+
+    main_ent = item.matched_entities[0] if item.matched_entities else (item.primary_entity or "")
+    entity_label = ENTITY_UK_LABELS.get(main_ent, main_ent)
+    return ViralCardSpec(
+        headline=headline,
+        body=body or headline,
+        question=question,
+        category=item.category or "other",
+        entity_label=entity_label,
+    )
+
+
+def _contextual_debate_question(item: NormalizedItem) -> str:
+    by_cat = {
+        "scandal": "На чиєму ви боці в цій ситуації? Пишіть у коментарях 👇",
+        "relationships": "Вірите в щирість цієї історії чи це піар? 👇",
+        "money": "Як вам такі суми — виправдано чи занадто? 👇",
+        "concerts": "Пішли б на такий виступ наживо? 👇",
+        "releases": "Вже оцінили новинку — хіт чи прохідний трек? 👇",
+    }
+    return by_cat.get(item.category, "А що ви думаєте про це? Поділіться в коментарях 👇")
 
 
 def to_instagram_jpeg(raw: bytes) -> bytes:
@@ -113,6 +285,29 @@ class InstagramMirror:
             return "daily_cap"
         return None
 
+    def _editorial_skip_reason(self, item: NormalizedItem) -> str | None:
+        min_score = self.settings.instagram_min_virality_score
+        if min_score > 0 and instagram_virality_score(item) < min_score:
+            return "low_virality"
+        cooldown_h = self.settings.instagram_entity_cooldown_hours
+        main_ent = item.matched_entities[0] if item.matched_entities else (item.primary_entity or "")
+        if cooldown_h > 0 and main_ent and item.category != "emergency":
+            cutoff = datetime.now(UTC) - timedelta(hours=cooldown_h)
+            for row in self.db.recent_instagram_items(limit=40):
+                if row.get("primary_entity") != main_ent:
+                    continue
+                ts_raw = row.get("ig_published_at")
+                if not ts_raw:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+                    dt = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+                    if dt >= cutoff:
+                        return f"entity_cooldown:{main_ent}"
+                except Exception:
+                    continue
+        return None
+
     # ---- token -------------------------------------------------------------------------
     def _current_token(self) -> str:
         """Env token, or a newer one this bot refreshed earlier (stored in channel_settings)."""
@@ -155,6 +350,88 @@ class InstagramMirror:
             self._token_loaded = True
             self._maybe_refresh_token()
 
+    # ---- viral AI packaging -------------------------------------------------------------
+    def _build_viral_copy(self, item: NormalizedItem, telegram_text: str) -> tuple[ViralCardSpec, str]:
+        fallback_spec = _extract_spec_from_telegram(telegram_text, item)
+        handles = matched_star_handles(item)
+        mention_line = " ".join(f"@{h}" for h in handles)
+
+        if not (self.settings.instagram_ai_copy and self.settings.openai_api_key):
+            base_caption = instagram_caption(telegram_text, item)
+            if mention_line and mention_line not in base_caption:
+                parts = base_caption.split("\n\n")
+                parts.insert(max(len(parts) - 2, 1), f"Зірка у пості: {mention_line}")
+                base_caption = "\n\n".join(parts)[:CAPTION_LIMIT]
+            return fallback_spec, base_caption
+
+        try:
+            from openai import OpenAI
+
+            kwargs: dict[str, Any] = {"api_key": self.settings.openai_api_key}
+            if (self.settings.openai_base_url or "").strip():
+                kwargs["base_url"] = self.settings.openai_base_url.strip()
+            client = OpenAI(**kwargs)
+            stars_str = ", ".join(ENTITY_UK_LABELS.get(e, e) for e in (item.matched_entities or [])) or fallback_spec.entity_label
+            resp = client.chat.completions.create(
+                model=self.settings.openai_model or "gpt-4o-mini",
+                temperature=0.6,
+                response_format={"type": "json_object"},
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Ти шеф-редактор вірусного українського Instagram-медіа про шоу-бізнес «Зірки UA». "
+                            "Пиши ТІЛЬКИ сучасною живою українською мовою без вигаданих фактів і без кліше «Читайте на сайті». "
+                            "Поверни JSON з ключами:\n"
+                            "- cover_headline: ударний заголовок для обкладинки (6–10 слів, інтрига + ім'я зірки, жодних обірваних речень);\n"
+                            "- slide2_body: 2–3 короткі конкретні речення з головними фактами/цитатою без води (до 280 символів);\n"
+                            "- question: гостре дискусійне запитання на 1 речення, щоб люди сперечалися в коментарях;\n"
+                            "- caption_hook: перший рядок опису поста з 1 доречним емодзі (до 105 символів, чіпляє до кнопки «ще»)."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Зірки: {stars_str}\n"
+                            f"Категорія: {item.category}\n"
+                            f"Заголовок джерела: {item.title}\n"
+                            f"Факти: {(item.raw_snippet or '')[:900]}\n"
+                            f"Чернетка поста: {strip_emojis(telegram_text)[:700]}"
+                        ),
+                    },
+                ],
+            )
+            payload = json.loads(resp.choices[0].message.content or "{}")
+            headline = clean_card_headline(str(payload.get("cover_headline") or fallback_spec.headline), max_words=11)
+            body = clean_card_body(str(payload.get("slide2_body") or fallback_spec.body), headline=headline) or fallback_spec.body
+            question = str(payload.get("question") or fallback_spec.question).strip()
+            hook = str(payload.get("caption_hook") or headline).strip()
+
+            spec = ViralCardSpec(
+                headline=headline,
+                body=body,
+                question=question,
+                category=item.category or "other",
+                entity_label=fallback_spec.entity_label,
+            )
+
+            own_tags = [
+                b for b in re.findall(r"#[\wіїєґІЇЄҐʼ']+", telegram_text or "")
+            ]
+            tags = own_tags + [t for t in DISCOVERY_HASHTAGS if t not in own_tags]
+            caption_blocks = [hook, body, f"💬 {question}"]
+            if mention_line:
+                caption_blocks.append(f"Зірки: {mention_line}")
+            if item.source_name:
+                caption_blocks.append(f"Джерело: {item.source_name}")
+            caption_blocks.append(TELEGRAM_CTA)
+            caption_blocks.append(" ".join(tags))
+            caption = "\n\n".join(b for b in caption_blocks if b.strip())[:CAPTION_LIMIT]
+            return spec, caption
+        except Exception as exc:
+            log.warning("instagram_ai_copy_failed_using_fallback", error=str(exc)[:250])
+            return fallback_spec, instagram_caption(telegram_text, item)
+
     # ---- public entry points ------------------------------------------------------------
     def check_account(self, every_hours: int = 6) -> str | None:
         """Log which Instagram account the token posts to; also catches a dead token early.
@@ -170,15 +447,30 @@ class InstagramMirror:
                 return None
         try:
             self._load_token()
-            username = self._call("GET", self.settings.instagram_user_id, fields="username").get("username")
+            account = self._call(
+                "GET", self.settings.instagram_user_id, fields="username,followers_count,media_count"
+            )
+            username = account.get("username")
         except Exception as exc:
             log.warning("instagram_account_check_failed", error=str(exc)[:500])
             return None
         self.db.save_channel_settings(
-            {"checked_at": datetime.now(UTC).isoformat(), "source_token_tail": self._source_token[-8:], "username": username},
+            {
+                "checked_at": datetime.now(UTC).isoformat(),
+                "source_token_tail": self._source_token[-8:],
+                "username": username,
+                "followers": account.get("followers_count"),
+                "media": account.get("media_count"),
+            },
             key="instagram_check",
         )
-        log.info("instagram_account", username=username, user_id=self.settings.instagram_user_id)
+        log.info(
+            "instagram_account",
+            username=username,
+            user_id=self.settings.instagram_user_id,
+            followers=account.get("followers_count"),
+            media=account.get("media_count"),
+        )
         return username
 
     def mirror(self, item_id: int, item: NormalizedItem, telegram_text: str, image_url: str | None) -> str | None:
@@ -187,20 +479,54 @@ class InstagramMirror:
         if not image_url:
             log.info("instagram_skipped", reason="no_image", item_id=item_id)
             return None
-        reason = "already_posted" if self.db.instagram_posted(item_id) else self._skip_reason()
+        reason = (
+            "already_posted"
+            if self.db.instagram_posted(item_id)
+            else (self._skip_reason() or self._editorial_skip_reason(item))
+        )
         if reason:
             log.info("instagram_skipped", reason=reason, item_id=item_id)
             return None
         try:
             self._load_token()
-            jpeg = to_instagram_jpeg(self._download(image_url))
-            public_url = self._host_image(item_id, jpeg)
-            media_id = self._publish(public_url, instagram_caption(telegram_text, item))
+            raw_image = self._download(image_url)
+            fmt = (self.settings.instagram_format or "carousel").strip().lower()
+            handles = matched_star_handles(item)
+
+            if fmt == "raw":
+                jpeg = to_instagram_jpeg(raw_image)
+                public_url = self._host_media(item_id, jpeg, suffix="jpg")
+                media_id = self._publish_single(public_url, instagram_caption(telegram_text, item), handles=handles)
+            else:
+                spec, caption = self._build_viral_copy(item, telegram_text)
+                media_id = ""
+                if fmt == "reels":
+                    mp4 = render_reel_mp4(raw_image, spec)
+                    if mp4:
+                        video_url = self._host_media(item_id, mp4, suffix="mp4")
+                        media_id = self._publish_reel(video_url, caption)
+                if not media_id and fmt == "card":
+                    card_jpeg = render_cover_card(raw_image, spec, total_slides=1)
+                    public_url = self._host_media(item_id, card_jpeg, suffix="jpg")
+                    media_id = self._publish_single(public_url, caption, handles=handles)
+                if not media_id:
+                    slides = render_carousel_slides(raw_image, spec)
+                    urls = [
+                        self._host_media(item_id, slide_bytes, suffix=f"s{idx}.jpg")
+                        for idx, slide_bytes in enumerate(slides, start=1)
+                    ]
+                    media_id = self._publish_carousel(urls, caption, handles=handles)
         except Exception as exc:
             log.warning("instagram_failed", item_id=item_id, error=str(exc)[:500])
             return None
         self.db.record_instagram_post(item_id, media_id)
-        log.info("instagram_published", item_id=item_id, media_id=media_id)
+        log.info(
+            "instagram_published",
+            item_id=item_id,
+            media_id=media_id,
+            format=self.settings.instagram_format,
+            virality=instagram_virality_score(item),
+        )
         return media_id
 
     # ---- steps --------------------------------------------------------------------------
@@ -211,22 +537,25 @@ class InstagramMirror:
             raise ValueError("image too small or empty")
         return resp.content
 
-    def _host_image(self, item_id: int, jpeg: bytes) -> str:
+    def _host_media(self, item_id: int, content: bytes, *, suffix: str = "jpg") -> str:
         repo = self.settings.github_repository
         branch = self.settings.instagram_media_branch
-        path = f"{self.settings.app_profile}/{datetime.now(UTC):%Y/%m}/{item_id}-{int(time.time())}.jpg"
+        path = f"{self.settings.app_profile}/{datetime.now(UTC):%Y/%m}/{item_id}-{int(time.time())}-{suffix}"
         resp = self.http.put(
             f"https://api.github.com/repos/{repo}/contents/{path}",
             headers={
                 "Authorization": f"Bearer {self.settings.github_token}",
                 "Accept": "application/vnd.github+json",
             },
-            json={"message": f"ig media {item_id}", "content": base64.b64encode(jpeg).decode(), "branch": branch},
-            timeout=30,
+            json={"message": f"ig media {item_id}", "content": base64.b64encode(content).decode(), "branch": branch},
+            timeout=45,
         )
         if resp.status_code not in (200, 201):
             raise RuntimeError(f"github upload {resp.status_code}: {resp.text[:200]}")
         return f"https://raw.githubusercontent.com/{repo}/{branch}/{path}"
+
+    def _host_image(self, item_id: int, jpeg: bytes) -> str:
+        return self._host_media(item_id, jpeg, suffix="jpg")
 
     def _graph(self) -> str:
         token = self.settings.instagram_access_token
@@ -243,16 +572,78 @@ class InstagramMirror:
             raise RuntimeError(f"instagram {path} {resp.status_code}: {message}")
         return payload
 
-    def _publish(self, image_url: str, caption: str) -> str:
-        user = self.settings.instagram_user_id
-        container = self._call("POST", f"{user}/media", image_url=image_url, caption=caption)["id"]
-        for _ in range(20):  # processing usually takes a few seconds
-            status = self._call("GET", container, fields="status_code").get("status_code")
-            if status == "FINISHED":
-                break
+    def _wait_container(self, container_id: str, attempts: int = 24, sleep_sec: int = 3) -> None:
+        for _ in range(attempts):
+            status = self._call("GET", container_id, fields="status_code").get("status_code")
+            if status in ("FINISHED", "PUBLISHED"):
+                return
             if status in ("ERROR", "EXPIRED"):
                 raise RuntimeError(f"container {status}")
-            time.sleep(3)
-        else:
-            raise RuntimeError("container not ready after 60s")
+            time.sleep(sleep_sec)
+        raise RuntimeError("container not ready in time")
+
+    @staticmethod
+    def _build_user_tags_json(handles: list[str] | None) -> str | None:
+        if not handles:
+            return None
+        positions = ((0.5, 0.35), (0.35, 0.35), (0.65, 0.35))
+        tags = [
+            {"username": h, "x": positions[idx][0], "y": positions[idx][1]}
+            for idx, h in enumerate(handles[:3])
+        ]
+        return json.dumps(tags)
+
+    def _create_photo_container(self, image_url: str, *, caption: str | None = None, carousel_item: bool = False, handles: list[str] | None = None) -> str:
+        user = self.settings.instagram_user_id
+        params: dict[str, Any] = {"image_url": image_url}
+        if carousel_item:
+            params["is_carousel_item"] = "true"
+        if caption is not None:
+            params["caption"] = caption
+        user_tags = self._build_user_tags_json(handles)
+        if user_tags:
+            try:
+                return self._call("POST", f"{user}/media", **params, user_tags=user_tags)["id"]
+            except Exception as exc:
+                log.info("instagram_user_tags_fallback", handles=handles, error=str(exc)[:180])
+        return self._call("POST", f"{user}/media", **params)["id"]
+
+    def _publish_single(self, image_url: str, caption: str, *, handles: list[str] | None = None) -> str:
+        user = self.settings.instagram_user_id
+        container = self._create_photo_container(image_url, caption=caption, carousel_item=False, handles=handles)
+        self._wait_container(container)
         return self._call("POST", f"{user}/media_publish", creation_id=container)["id"]
+
+    def _publish(self, image_url: str, caption: str) -> str:
+        return self._publish_single(image_url, caption)
+
+    def _publish_carousel(self, image_urls: list[str], caption: str, *, handles: list[str] | None = None) -> str:
+        user = self.settings.instagram_user_id
+        children: list[str] = []
+        for idx, url in enumerate(image_urls):
+            slide_handles = handles if idx == 0 else None
+            cid = self._create_photo_container(url, carousel_item=True, handles=slide_handles)
+            self._wait_container(cid)
+            children.append(cid)
+        carousel_id = self._call(
+            "POST",
+            f"{user}/media",
+            media_type="CAROUSEL",
+            children=",".join(children),
+            caption=caption,
+        )["id"]
+        self._wait_container(carousel_id)
+        return self._call("POST", f"{user}/media_publish", creation_id=carousel_id)["id"]
+
+    def _publish_reel(self, video_url: str, caption: str) -> str:
+        user = self.settings.instagram_user_id
+        reel_id = self._call(
+            "POST",
+            f"{user}/media",
+            media_type="REELS",
+            video_url=video_url,
+            caption=caption,
+            share_to_feed="true",
+        )["id"]
+        self._wait_container(reel_id, attempts=30, sleep_sec=4)
+        return self._call("POST", f"{user}/media_publish", creation_id=reel_id)["id"]

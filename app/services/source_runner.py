@@ -18,7 +18,7 @@ from app.services.digest import DigestService
 from app.services.extractor import Extractor
 from app.services.monetization import MonetizationService
 from app.services.publisher import Publisher
-from app.services.relevance import RelevanceEngine, ticket_has_event_date
+from app.services.relevance import RelevanceEngine, is_russian_article, ticket_has_event_date
 from app.services.rewrite import RewriteService
 from app.utils.dates import KYIV_TZ
 from app.sources.base import SourceConfig
@@ -570,6 +570,21 @@ class SourceRunner:
         recent_pub = self.db.recent_published_items(limit=200)
         published_urls: set[str] = {row["canonical_url"] for row in recent_pub if row.get("canonical_url")}
         published_sim_keys: list[str] = [row["similarity_key"] for row in recent_pub if row.get("similarity_key")]
+        recent_entity_stories: list[tuple[str, str]] = [
+            (str(row.get("artist_main") or row.get("primary_entity") or ""), str(row.get("similarity_key") or ""))
+            for row in recent_pub[:40]
+            if (row.get("artist_main") or row.get("primary_entity")) and row.get("similarity_key")
+        ]
+        recent_entity_times: dict[str, datetime] = {}
+        for row in recent_pub[:60]:
+            ent = str(row.get("artist_main") or row.get("primary_entity") or "").strip()
+            pub_raw = row.get("published_at")
+            if ent and pub_raw and ent not in recent_entity_times:
+                try:
+                    dt = datetime.fromisoformat(str(pub_raw).replace("Z", "+00:00"))
+                    recent_entity_times[ent] = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+                except Exception:
+                    pass
         published_images: set[str] = {
             img
             for row in recent_pub[:50]
@@ -636,9 +651,20 @@ class SourceRunner:
                         stats.note(f"cooldown_active:{int(required_sec - elapsed_sec)}s")
                         continue
                 img_url = self._extract_item_image_url(item.raw_body, item.raw_snippet)
+                main_ent = item.matched_entities[0] if item.matched_entities else (item.primary_entity or "")
+                same_entity_story_dup = (
+                    self.settings.content_scope == "stars"
+                    and bool(main_ent)
+                    and bool(item.similarity_key)
+                    and any(
+                        prev_ent == main_ent and fuzz.token_set_ratio(item.similarity_key, prev_sim) >= 50
+                        for prev_ent, prev_sim in recent_entity_stories
+                    )
+                )
                 is_dup = (
                     (item.canonical_url and (item.canonical_url in published_urls or item.canonical_url in wave_urls))
                     or (img_url and (img_url in published_images or img_url in wave_images))
+                    or same_entity_story_dup
                     or any(
                         fuzz.token_set_ratio(item.similarity_key, prev_key) >= fuzzy_limit
                         for prev_key in (*published_sim_keys, *wave_sim_keys)
@@ -649,6 +675,17 @@ class SourceRunner:
                     self.db.mark_item_status(item_id, ItemStatus.DUPLICATE)
                     stats.note(f"dedup_before_publish:{item.source_name}:{item.url}")
                     continue
+                if (
+                    self.settings.content_scope == "stars"
+                    and self.settings.stars_entity_cooldown_minutes > 0
+                    and main_ent
+                    and not is_breaking
+                    and main_ent in recent_entity_times
+                ):
+                    ent_elapsed = (datetime.now(UTC) - recent_entity_times[main_ent]).total_seconds()
+                    if ent_elapsed < self.settings.stars_entity_cooldown_minutes * 60:
+                        stats.note(f"entity_cooldown:{main_ent}")
+                        continue
                 fresh_candidates.append((item_id, item))
                 if item.canonical_url:
                     wave_urls.add(item.canonical_url)
@@ -691,8 +728,11 @@ class SourceRunner:
         ig_urls = {row["canonical_url"] for row in recent_ig if row.get("canonical_url")}
         ig_sim_keys = [row["similarity_key"] for row in recent_ig if row.get("similarity_key")]
         candidates = self.db.ready_items_for_publish(limit=100)
+        from app.services.instagram import instagram_virality_score
+
         candidates.sort(
             key=lambda pair: (
+                instagram_virality_score(pair[1]),
                 (pair[1].published_at or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
                 if pair[1].published_at
                 else datetime.min.replace(tzinfo=UTC),
@@ -723,6 +763,8 @@ class SourceRunner:
 
     def _passes_open_scope_recheck(self, item) -> bool:
         """Re-apply the current showbiz filter to queued stars items without a tracked artist."""
+        if self.settings.content_scope in {"stars", "ukraine_news"} and is_russian_article(item.title, item.raw_snippet):
+            return False
         if self.settings.content_scope != "stars":
             return True
         if "source_kind=ticket" in (item.raw_body or ""):

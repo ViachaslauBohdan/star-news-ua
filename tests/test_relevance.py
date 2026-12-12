@@ -402,3 +402,25 @@ def test_ticket_listing_with_only_venue_or_seller_is_dropped() -> None:
                   url="https://karabas.com/x", snippet="15 грудня 2026, 19:00, Палац спорту, Київ. Karabas",
                   metadata={"source_kind": "ticket"})
     assert not engine.analyze(raw).is_relevant
+
+
+def test_russian_language_articles_are_blocked_in_ukrainian_channels() -> None:
+    engine = _whitelist_engine()
+    ru_glavred_1 = _wl_raw(
+        '"Вижу изменения": Alyona Alyona показала новую фигуру после похудения',
+        "Рэп-исполнительница рассказала, сколько потеряла в весе и сантиметрах после операции.",
+    )
+    ru_glavred_2 = _wl_raw(
+        '"Развонялись": Макс Барских разошелся в Threads и зацепил Пивоварова',
+        "Певец вступил в перепалку со зрителями после задержки концерта.",
+    )
+    uk_story = _wl_raw(
+        "Alyona alyona після зменшення шлунку показала нові параметри",
+        "Реперка відверто розповіла, скільки кілограмів втратила за півтора місяця.",
+    )
+    r1 = engine.analyze(ru_glavred_1)
+    r2 = engine.analyze(ru_glavred_2)
+    r_uk = engine.analyze(uk_story)
+    assert not r1.is_relevant and "blocked:russian_language" in r1.reasons
+    assert not r2.is_relevant and "blocked:russian_language" in r2.reasons
+    assert r_uk.is_relevant and r_uk.main_entity == "alyona alyona"

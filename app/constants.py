@@ -306,6 +306,7 @@ DEFAULT_SOURCES = [
         "name": "Glavred Stars",
         "base_url": "https://stars.glavred.info/",
         "type": "html",
+        "enabled": 0,
         "priority": 64,
         "credibility_score": 56,
         "entertainment_bias_score": 86,

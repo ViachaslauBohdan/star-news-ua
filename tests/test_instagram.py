@@ -34,7 +34,9 @@ def test_caption_is_plain_text_with_source_and_hashtags_last() -> None:
     assert caption == (
         "Оля Полякова розповіла, як познайомилася з новим коханим\n\n"
         "Співачка зізналася, що роман почався на зйомках & кліпу.\n\n"
-        "Джерело: TSN Glamur\n\n#стосунки"
+        "Джерело: TSN Glamur\n\n"
+        "Більше новин першими — у нашому Telegram (посилання в профілі)\n\n"
+        "#стосунки #зіркиua #українськізірки #шоубізнес #новинишоубізнесу #плітки"
     )
 
 
@@ -173,3 +175,72 @@ def test_quiet_hours_posts_to_instagram_only_once_per_item(tmp_path: Path) -> No
     calls = len(session.calls)
     asyncio.run(runner._instagram_quiet_hours_post(RunStats(), set(), [], 84))
     assert len(session.calls) == calls
+
+
+def test_viral_carousel_renders_two_1080x1350_slides_and_cleans_teasers() -> None:
+    from app.services.instagram_cards import ViralCardSpec, clean_card_body, clean_card_headline, render_carousel_slides
+
+    cleaned_head = clean_card_headline(
+        "Влучила в саме яблучко: Ксенія Мішина в худі та без макіяжу лаконічно пояснила, що таке"
+    )
+    assert not cleaned_head.endswith("що таке")
+    assert not cleaned_head.endswith("що")
+
+    cleaned_body = clean_card_body(
+        "Популярна акторка опублікувала нове відео з відповіддю хейтерам. Читайте, яке формулювання озвучила знаменитість."
+    )
+    assert "Популярна акторка" in cleaned_body
+    assert "Читайте" not in cleaned_body
+
+    slides = render_carousel_slides(
+        _jpeg(1400, 900),
+        ViralCardSpec(
+            headline=cleaned_head,
+            body=cleaned_body,
+            question="Чи мають зірки відповідати хейтерам публічно?",
+            category="scandal",
+            entity_label="Ксенія Мішина",
+        ),
+    )
+    assert len(slides) == 2
+    for raw_slide in slides:
+        im = Image.open(io.BytesIO(raw_slide))
+        assert im.format == "JPEG" and im.size == (1080, 1350)
+
+
+def test_virality_gate_and_entity_cooldown_filter_low_reach_and_repeat_stars(tmp_path: Path) -> None:
+    from app.models import ItemStatus
+    from app.services.instagram import instagram_virality_score
+
+    ticket_item = _item().model_copy(update={"category": "concerts", "raw_body": "source_kind=ticket"})
+    scandal_item = _item().model_copy(update={
+        "title": '«Це ганьба»: Макс Барських публічно відповів глядачці після затримки шоу',
+        "category": "scandal",
+        "matched_entities": ["Max Barskih", "Artem Pivovarov"],
+        "primary_entity": "Max Barskih",
+    })
+    assert instagram_virality_score(ticket_item) < 30
+    assert instagram_virality_score(scandal_item) >= 85
+
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    settings = _settings(
+        instagram_min_interval_minutes=0,
+        instagram_min_virality_score=55,
+        instagram_entity_cooldown_hours=12,
+    )
+    session = FakeSession()
+    mirror = InstagramMirror(settings, db, session=session)
+
+    # Low-virality ticket listing is skipped
+    t_id = db.insert_discovered_item(ticket_item.model_copy(update={"fingerprint": "t1"}), status=ItemStatus.READY)
+    assert mirror.mirror(t_id, ticket_item, TG_TEXT, "https://img/t.jpg") is None
+
+    # High-virality scandal publishes as a 2-slide carousel and includes @max_barskih mention
+    s1_id = db.insert_discovered_item(scandal_item.model_copy(update={"fingerprint": "s1"}), status=ItemStatus.READY)
+    assert mirror.mirror(s1_id, scandal_item, TG_TEXT, "https://img/s1.jpg") == "M1"
+
+    # Second story about the same primary star within 12h cooldown is skipped on Instagram
+    s2 = scandal_item.model_copy(update={"fingerprint": "s2", "url": "https://tsn.ua/s2", "canonical_url": "https://tsn.ua/s2"})
+    s2_id = db.insert_discovered_item(s2, status=ItemStatus.READY)
+    assert mirror.mirror(s2_id, s2, TG_TEXT, "https://img/s2.jpg") is None

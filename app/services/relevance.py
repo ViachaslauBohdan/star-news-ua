@@ -144,6 +144,32 @@ _TICKET_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_RU_EXCLUSIVE_RE = re.compile(r"[ыэъёЫЭЪЁ]")
+_UK_EXCLUSIVE_RE = re.compile(r"[іїєґІЇЄҐ]")
+_CYRILLIC_WORD_RE = re.compile(r"[А-Яа-яІіЇїЄєҐґЫыЭэЪъЁё]{2,}")
+_RU_MARKER_WORDS_RE = re.compile(
+    r"\b(после|сколько|рассказал|рассказала|поделилась|поделился|показала\s+новую|"
+    r"разошелся|разошлась|изменения|похудения|зрителями|певец|певица|ведущая|"
+    r"вступил|перепалку|отношениях|почему|только\s+что|ответил\s+на|ответила\s+на)\b",
+    re.IGNORECASE,
+)
+
+
+def is_russian_article(title: str, snippet: str | None = None) -> bool:
+    """Detect Russian-language articles so they do not leak into Ukrainian channels."""
+    sample = f"{title or ''} {snippet or ''}".strip()
+    if not sample:
+        return False
+    ru_chars = len(_RU_EXCLUSIVE_RE.findall(sample))
+    uk_chars = len(_UK_EXCLUSIVE_RE.findall(sample))
+    if ru_chars >= 1 and uk_chars == 0:
+        return True
+    if ru_chars >= 3 and ru_chars > uk_chars:
+        return True
+    if uk_chars == 0 and len(_CYRILLIC_WORD_RE.findall(sample)) >= 6 and _RU_MARKER_WORDS_RE.search(sample):
+        return True
+    return False
+
 
 def ticket_has_event_date(snippet: str | None) -> bool:
     return bool(_TICKET_DATE_RE.search(snippet or ""))
@@ -174,6 +200,15 @@ class RelevanceEngine:
                 category="other",
                 relevance_score=0,
                 reasons=["blocked:promo_url"],
+            )
+        if self.content_scope in {"stars", "ukraine_news"} and is_russian_article(item.title, item.snippet):
+            return RelevanceResult(
+                is_relevant=False,
+                matched_entities=[],
+                main_entity=None,
+                category="other",
+                relevance_score=0,
+                reasons=["blocked:russian_language"],
             )
         if item.metadata.get("source_kind") == "ticket" and not ticket_has_event_date(item.snippet):
             # Artist/venue pages without a concrete date are not news: skip them.

@@ -38,8 +38,11 @@ class Settings(BaseSettings):
     quiet_hours_start: int = Field(default=23, ge=0, le=23)
     quiet_hours_end: int = Field(default=7, ge=0, le=23)
     show_source_inline_button: bool = False
+    # Public channel username (without @) for the "share" button under each post; empty = no button.
+    share_button_channel: str = ""
     delayed_publish_seconds: int = Field(default=300, ge=0)
     min_post_interval_minutes: int = Field(default=0, ge=0)
+    stars_entity_cooldown_minutes: int = Field(default=0, ge=0)
     stars_require_tracked_entity: bool = True
     post_emojis: bool = False
     category_hashtags: bool = True
@@ -50,6 +53,10 @@ class Settings(BaseSettings):
     instagram_min_interval_minutes: int = Field(default=30, ge=0)
     instagram_daily_cap: int = Field(default=45, ge=0, le=50)
     instagram_media_branch: str = "ig-media"
+    instagram_format: str = "carousel"
+    instagram_min_virality_score: int = Field(default=0, ge=0, le=100)
+    instagram_entity_cooldown_hours: int = Field(default=0, ge=0)
+    instagram_ai_copy: bool = True
     # During quiet hours Telegram stays silent, but Instagram keeps posting (paced as above).
     instagram_during_quiet_hours: bool = True
     github_token: str = ""

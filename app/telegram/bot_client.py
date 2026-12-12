@@ -3,6 +3,8 @@ from __future__ import annotations
 import html as html_lib
 import re
 
+from urllib.parse import urlencode
+
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
@@ -133,6 +135,39 @@ class TelegramBotClient:
             dry_run=False,
             text=text,
         )
+
+    async def add_share_button(
+        self,
+        chat_id: str,
+        message_id: int,
+        post_link: str,
+        share_text: str,
+        source_url: str | None = None,
+        source_label: str | None = None,
+    ) -> bool:
+        """Put a "share" button under a sent post (the post link exists only after sending)."""
+        if self.dry_run or not self._bot:
+            return False
+        share_url = "https://t.me/share/url?" + urlencode({"url": post_link, "text": share_text[:200]})
+        rows = []
+        if source_url and source_label:
+            rows.append([InlineKeyboardButton(source_label, url=source_url)])
+        rows.append([InlineKeyboardButton("Поділитися", url=share_url)])
+        try:
+            await self._bot.edit_message_reply_markup(
+                chat_id=chat_id, message_id=message_id, reply_markup=InlineKeyboardMarkup(rows)
+            )
+            return True
+        except Exception:
+            return False
+
+    async def member_count(self, chat_id: str) -> int | None:
+        if self.dry_run or not self._bot:
+            return None
+        try:
+            return await self._bot.get_chat_member_count(chat_id=chat_id)
+        except Exception:
+            return None
 
     async def delete_message(self, chat_id: str, message_id: int) -> bool:
         if self.dry_run or not self._bot:

@@ -57,6 +57,16 @@ class Publisher:
         except Exception:
             self.db.mark_item_status(item_id, ItemStatus.FAILED)
             raise
+        channel = (self.settings.share_button_channel or "").strip().lstrip("@")
+        if channel and result.sent and result.message_id:
+            await self.client.add_share_button(
+                result.chat_id or target_chat,
+                result.message_id,
+                f"https://t.me/{channel}/{result.message_id}",
+                item.title or "",
+                source_url=outbound_url if show_button else None,
+                source_label=button_label if show_button else None,
+            )
         self.db.insert_published_post(
             discovered_item_id=item_id,
             telegram_message_id=result.message_id,

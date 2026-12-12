@@ -584,7 +584,8 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT ip.discovered_item_id AS id, di.canonical_url, di.similarity_key
+                SELECT ip.discovered_item_id AS id, ip.published_at AS ig_published_at,
+                       di.canonical_url, di.similarity_key, di.primary_entity, di.category
                 FROM instagram_posts ip
                 LEFT JOIN discovered_items di ON di.id = ip.discovered_item_id
                 ORDER BY ip.published_at DESC
@@ -1052,7 +1053,8 @@ class Database:
             if self.is_postgres:
                 rows = conn.execute(
                     """
-                    SELECT di.canonical_url, di.title, di.similarity_key, di.raw_body, di.raw_snippet
+                    SELECT di.canonical_url, di.title, di.similarity_key, di.raw_body, di.raw_snippet,
+                           di.primary_entity, pp.artist_main, pp.published_at
                     FROM published_posts pp
                     INNER JOIN discovered_items di ON di.id = pp.discovered_item_id
                     ORDER BY pp.id DESC
@@ -1063,7 +1065,8 @@ class Database:
             else:
                 rows = conn.execute(
                     """
-                    SELECT di.canonical_url, di.title, di.similarity_key, di.raw_body, di.raw_snippet
+                    SELECT di.canonical_url, di.title, di.similarity_key, di.raw_body, di.raw_snippet,
+                           di.primary_entity, pp.artist_main, pp.published_at
                     FROM published_posts pp
                     INNER JOIN discovered_items di ON di.id = pp.discovered_item_id
                     ORDER BY pp.id DESC
