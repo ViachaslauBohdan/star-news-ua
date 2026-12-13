@@ -41,7 +41,11 @@ class TelegramFormatter:
         hashtag_blocks = [b for b in blocks if _is_hashtag_block(b)]
         blocks = [b for b in blocks if not _is_hashtag_block(b)]
         footer = [b for b in blocks[1:] if _is_footer_block(b)]
-        body = [b for b in blocks[1:] if not _is_footer_block(b)]
+        body = [
+            b
+            for b in blocks[1:]
+            if not _is_footer_block(b) and len(b.strip(" %.,;:!-–—«»\"'")) >= 3
+        ]
         if self.post_format == "standard":
             body = [body[0].splitlines()[0]] if body else []
         elif self.post_format == "short":

@@ -38,6 +38,7 @@ from app.services.instagram_cards import (
     render_reel_mp4,
 )
 from app.services.relevance import is_russian_article
+from app.utils.dates import KYIV_TZ
 from app.utils.text import strip_emojis
 
 log = structlog.get_logger()
@@ -281,7 +282,10 @@ class InstagramMirror:
         last = self.db.last_instagram_post_at()
         if last and datetime.now(UTC) - last < timedelta(minutes=self.settings.instagram_min_interval_minutes):
             return "interval"
-        if self.db.instagram_posts_since(datetime.now(UTC) - timedelta(hours=24)) >= self.settings.instagram_daily_cap:
+        kyiv_midnight_utc = (
+            datetime.now(KYIV_TZ).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+        )
+        if self.db.instagram_posts_since(kyiv_midnight_utc) >= self.settings.instagram_daily_cap:
             return "daily_cap"
         return None
 

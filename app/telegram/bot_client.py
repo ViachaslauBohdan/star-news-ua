@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TimedOut
 
 from app.models import TelegramPublishResult
 
@@ -50,7 +50,13 @@ class TelegramBotClient:
                     caption=self._photo_caption(text, source_url),
                     parse_mode=ParseMode.HTML,
                     reply_markup=reply_markup,
+                    read_timeout=25,
+                    write_timeout=25,
                 )
+            except TimedOut:
+                # Telegram often finishes fetching slow third-party images after a client timeout;
+                # do not send a duplicate fallback text post on TimedOut.
+                return TelegramPublishResult(sent=True, message_id=None, chat_id=str(chat_id), dry_run=False, text=text)
             except BadRequest as exc:
                 err = str(exc).lower()
                 if "parse" in err or "entity" in err or "caption" in err:
