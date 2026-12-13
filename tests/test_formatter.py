@@ -29,3 +29,31 @@ def test_formatter_escapes_html_and_preserves_final_post_layout() -> None:
     assert "https://example.com/news?a=1&amp;b=2" in text
     assert "\n\n" in text
     assert "#новини" in text
+
+
+def test_formatter_strips_single_char_junk_body_lines() -> None:
+    item = NormalizedItem(
+        source_name="UKR.NET Show Business",
+        title="Макс Барських жорстко відповів фанатці",
+        url="https://example.com/barskih",
+        canonical_url="https://example.com/barskih",
+        matched_entities=["Max Barskih"],
+        category="concerts",
+        fingerprint="fp-junk",
+        similarity_key="barskih",
+    )
+    rewrite = RewriteResult(
+        hook="Макс Барських жорстко відповів фанатці",
+        text=(
+            "<b>Макс Барських жорстко відповів фанатці</b>\n\n"
+            "%\n\n"
+            "<i>Підете на концерт?</i>\n\n"
+            'Більше в джерелі: <a href="https://example.com/barskih">UKR.NET</a> · <b><a href="https://t.me/uastarsnews">UA Stars News</a></b>\n\n'
+            "#концерти #МаксБарських"
+        ),
+        short_title="Макс Барських",
+        hashtags=[],
+    )
+    out = TelegramFormatter(content_scope="stars").format_post(item, rewrite)
+    assert "\n\n%\n\n" not in out
+    assert "Підете на концерт?" in out

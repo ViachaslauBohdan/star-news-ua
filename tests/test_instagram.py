@@ -244,3 +244,27 @@ def test_virality_gate_and_entity_cooldown_filter_low_reach_and_repeat_stars(tmp
     s2 = scandal_item.model_copy(update={"fingerprint": "s2", "url": "https://tsn.ua/s2", "canonical_url": "https://tsn.ua/s2"})
     s2_id = db.insert_discovered_item(s2, status=ItemStatus.READY)
     assert mirror.mirror(s2_id, s2, TG_TEXT, "https://img/s2.jpg") is None
+
+
+def test_yesterday_posts_before_kyiv_midnight_do_not_block_today_daily_cap(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+    from app.utils.dates import KYIV_TZ
+
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    db._ensure_instagram_table()
+
+    kyiv_midnight_utc = datetime.now(KYIV_TZ).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    yesterday_ts = (kyiv_midnight_utc - timedelta(hours=2)).isoformat()
+    with db.connect() as conn:
+        for idx in range(1, 9):
+            conn.execute(
+                "INSERT INTO instagram_posts (discovered_item_id, media_id, published_at) VALUES (?, ?, ?)",
+                (9000 + idx, f"OLD{idx}", yesterday_ts),
+            )
+
+    settings = _settings(instagram_daily_cap=6, instagram_min_interval_minutes=30)
+    session = FakeSession()
+    mirror = InstagramMirror(settings, db, session=session)
+    assert mirror.blocked_reason() is None
+    assert mirror.mirror(1, _item(), TG_TEXT, "https://img/fresh.jpg") == "M1"

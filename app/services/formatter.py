@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import re
 
 from app.models import NormalizedItem, RewriteResult
 from app.services.news_format import sanitize_news_copy
@@ -44,7 +45,7 @@ class TelegramFormatter:
         body = [
             b
             for b in blocks[1:]
-            if not _is_footer_block(b) and len(b.strip(" %.,;:!-–—«»\"'")) >= 3
+            if not _is_footer_block(b) and len(re.sub(r"<[^>]+>", "", b).strip(" %.,;:!-–—«»\"'")) >= 3
         ]
         if self.post_format == "standard":
             body = [body[0].splitlines()[0]] if body else []

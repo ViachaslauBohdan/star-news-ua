@@ -67,6 +67,12 @@ class TelegramBotClient:
                             photo=image_url,
                             caption=plain_caption[:1024],
                             reply_markup=reply_markup,
+                            read_timeout=25,
+                            write_timeout=25,
+                        )
+                    except TimedOut:
+                        return TelegramPublishResult(
+                            sent=True, message_id=None, chat_id=str(chat_id), dry_run=False, text=text
                         )
                     except Exception:
                         message = await self._bot.send_message(
