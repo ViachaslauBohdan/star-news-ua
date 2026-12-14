@@ -33,6 +33,7 @@ from app.services.instagram_cards import (
     ViralCardSpec,
     clean_card_body,
     clean_card_headline,
+    fetch_article_extra_images,
     render_carousel_slides,
     render_cover_card,
     render_reel_mp4,
@@ -124,6 +125,18 @@ def extract_item_video_url(item: NormalizedItem) -> str | None:
         return None
     candidate = raw_value.split(marker, 1)[1].split("\n", 1)[0].split()[0].strip()
     return candidate if candidate.startswith("http") else None
+
+
+def extract_item_extra_image_urls(item: NormalizedItem) -> list[str]:
+    raw_value = f"{item.raw_body or ''}\n{item.raw_snippet or ''}"
+    urls: list[str] = []
+    for line in raw_value.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("extra_image_url="):
+            u = stripped.split("=", 1)[1].split()[0].strip()
+            if u.startswith("http") and u not in urls:
+                urls.append(u)
+    return urls[:2]
 
 
 def instagram_virality_score(item: NormalizedItem) -> int:
@@ -559,7 +572,20 @@ class InstagramMirror:
                 if not media_id:
                     if not raw_image:
                         return None
-                    slides = render_carousel_slides(raw_image, spec)
+                    extra_photos: list[bytes] = []
+                    for extra_u in extract_item_extra_image_urls(item):
+                        try:
+                            extra_photos.append(self._download(extra_u))
+                        except Exception:
+                            continue
+                    if not extra_photos:
+                        extra_photos = fetch_article_extra_images(
+                            item.url,
+                            raw_image,
+                            session=self.http,
+                            max_extra=2,
+                        )
+                    slides = render_carousel_slides(raw_image, spec, extra_images=extra_photos)
                     urls = [
                         self._host_media(item_id, slide_bytes, suffix=f"s{idx}.jpg")
                         for idx, slide_bytes in enumerate(slides, start=1)

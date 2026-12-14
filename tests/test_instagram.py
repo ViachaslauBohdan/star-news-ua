@@ -328,3 +328,52 @@ def test_auto_format_uses_reels_for_high_virality_and_falls_back_to_carousel(tmp
     mirror = InstagramMirror(_settings(instagram_format="auto", instagram_min_interval_minutes=0), db, session=session)
     assert mirror.mirror(item_id, high_viral, TG_TEXT, "https://img/scandal.jpg") == "M1"
     assert any(m == "PUT" and u.endswith("-mp4") for m, u in session.calls)
+
+
+def test_landscape_3x2_preserves_left_and_right_edges_and_slide2_renders_sharp_photo() -> None:
+    from PIL import ImageDraw
+    from app.services.instagram_cards import ViralCardSpec, clean_card_headline, render_carousel_slides
+
+    # Redundant 'MONATIK: ' prefix is stripped when entity_label='MONATIK'
+    assert clean_card_headline(
+        'MONATIK: На "Голосі країни-14" фіналістка поступилася місцем іншій',
+        entity_label="MONATIK",
+    ) == 'На "Голосі країни-14" фіналістка поступилася місцем іншій'
+
+    # 1200x800 (3:2 TSN ratio) with bright green left edge and bright blue right edge
+    photo1 = Image.new("RGB", (1200, 800), (90, 40, 40))
+    d1 = ImageDraw.Draw(photo1)
+    d1.rectangle((0, 100, 40, 600), fill=(0, 240, 40))
+    d1.rectangle((1160, 100, 1200, 600), fill=(20, 120, 255))
+    b1 = io.BytesIO()
+    photo1.save(b1, "JPEG", quality=95)
+
+    # Distinct bright yellow second photo for Slide 2
+    photo2 = Image.new("RGB", (1200, 800), (240, 200, 20))
+    b2 = io.BytesIO()
+    photo2.save(b2, "JPEG", quality=95)
+
+    slides = render_carousel_slides(
+        b1.getvalue(),
+        ViralCardSpec(
+            headline='MONATIK: На "Голосі країни-14" фіналістка поступилася місцем іншій',
+            body="Він пообіцяв допомогти учасниці здійснити мрію.",
+            question="Як вам такий вчинок? 👇",
+            category="social",
+            entity_label="MONATIK",
+        ),
+        extra_images=[b2.getvalue()],
+    )
+    assert len(slides) == 2
+    s1 = Image.open(io.BytesIO(slides[0]))
+    s2 = Image.open(io.BytesIO(slides[1]))
+
+    # Slide 1 keeps both the far-left green strip and far-right blue strip (0% horizontal crop!)
+    r_left, g_left, b_left = s1.getpixel((12, 320))
+    r_right, g_right, b_right = s1.getpixel((1068, 320))
+    assert g_left > r_left + 80 and g_left > b_left + 80
+    assert b_right > r_right + 80
+
+    # Slide 2 top half actually shows the bright yellow second photo (not a dark blurred cover!)
+    r_mid, g_mid, b_mid = s2.getpixel((540, 320))
+    assert r_mid > 170 and g_mid > 140 and b_mid < 80

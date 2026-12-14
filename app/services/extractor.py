@@ -39,4 +39,7 @@ class Extractor:
         video_url = raw.metadata.get("video_url") or raw.metadata.get("videoUrl")
         if video_url:
             parts.append(f"video_url={video_url}")
+        for extra_img in (raw.metadata.get("extra_image_urls") or [])[:2]:
+            if extra_img:
+                parts.append(f"extra_image_url={extra_img}")
         return "\n".join(part for part in parts if part)

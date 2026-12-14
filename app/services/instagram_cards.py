@@ -1,4 +1,4 @@
-"""Render viral branded 1080x1350 (4:5) Instagram cards, 2-slide carousels, and 9:16 MP4 Reels."""
+"""Render viral branded 1080x1350 (4:5) Instagram cards, multi-photo carousels, and 9:16 MP4 Reels."""
 
 from __future__ import annotations
 
@@ -9,7 +9,10 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urljoin
 
+import requests
+from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 CARD_W, CARD_H = 1080, 1350
@@ -19,7 +22,7 @@ ACCENT_LIME = (221, 248, 79)      # #DDF84F
 ACCENT_RED = (255, 46, 84)        # #FF2E54
 ACCENT_PINK = (255, 71, 133)      # #FF4785
 WHITE = (255, 255, 255)
-MUTED_WHITE = (205, 210, 220)
+MUTED_WHITE = (212, 217, 226)
 DARK_BG = (11, 13, 19)
 
 CATEGORY_BADGES: dict[str, tuple[str, tuple[int, int, int], tuple[int, int, int]]] = {
@@ -49,11 +52,30 @@ REGULAR_FONT_CANDIDATES = (
     "/System/Library/Fonts/HelveticaNeue.ttc",
 )
 
-# Junk teaser sentences scraped from media sites that frustrate Instagram readers (no clickable link in IG).
 _TEASER_SENTENCE_RE = re.compile(
-    r"^(читайте|дізнайтеся|дивіться|більше\s+про\s+це|детальніше\s+читайте|про\s+це\s+пише)\b",
+    r"^(читайте|дізнайтеся|дивіться|більше\s+про\s+це|детальніше\s+читайте|про\s+це\s+пише|подробиці\s+читайте)\b",
     re.IGNORECASE,
 )
+
+_JUNK_IMG_URL_RE = re.compile(
+    r"(?:logo|icon|avatar|sprite|banner|ads?|pixel|tracker|emoji|svg|\.gif\b|1x1|blank|placeholder|telegram|facebook|twitter)",
+    re.IGNORECASE,
+)
+
+_EMOJI_STRIP_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0001F1E6-\U0001F1FF"
+    "\uFE0F\u200D"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def _strip_pillow_emojis(text: str) -> str:
+    """Remove color emojis that TrueType text fonts (Arial/DejaVu) render as '□' boxes."""
+    return re.sub(r"\s+", " ", _EMOJI_STRIP_RE.sub("", text or "")).strip()
 
 
 @dataclass(slots=True)
@@ -80,11 +102,33 @@ def _load_font(size: int, *, bold: bool = True) -> ImageFont.FreeTypeFont | Imag
         return ImageFont.load_default()
 
 
-def clean_card_headline(raw: str, max_words: int = 14) -> str:
+def strip_entity_prefix(headline: str, entity_label: str = "") -> str:
+    """Remove redundant 'MONATIK: ...' prefix when an entity pill is already displayed above."""
+    text = (headline or "").strip()
+    if ":" not in text:
+        return text
+    prefix, rest = text.split(":", 1)
+    rest = rest.strip()
+    if len(rest) < 18:
+        return text
+    # Strip short speaker/entity prefix (1-3 words) when it matches entity_label or is an uppercase stage name
+    p_words = prefix.strip().split()
+    if 1 <= len(p_words) <= 3:
+        if entity_label and (
+            prefix.strip().casefold() == entity_label.strip().casefold()
+            or entity_label.strip().casefold() in prefix.strip().casefold()
+        ):
+            return rest
+        if len(p_words) == 1 and prefix.strip().isupper() and len(prefix.strip()) >= 2:
+            return rest
+    return text
+
+
+def clean_card_headline(raw: str, max_words: int = 14, entity_label: str = "") -> str:
     """Clean truncated or noisy RSS titles into a crisp, complete cover headline."""
     text = re.sub(r"<[^>]+>", "", raw or "").strip()
     text = re.sub(r"\s+", " ", text)
-    # Remove trailing ellipsis or dangling half-clauses after ' – як відреагували...'
+    text = strip_entity_prefix(text, entity_label=entity_label)
     text = re.sub(r"\s*[—–-]\s*(як\s+відреагували.*|що\s+відомо.*|фото|відео)\s*$", "", text, flags=re.IGNORECASE)
     text = text.rstrip(" .…,:;-–—")
 
@@ -101,7 +145,6 @@ def clean_card_headline(raw: str, max_words: int = 14) -> str:
     was_truncated = False
 
     if len(words) > max_words:
-        # Prefer keeping a complete clause before ':' or ' — ' rather than chopping mid-second-clause.
         for sep in (": ", " — ", " – "):
             if sep in text:
                 first_clause = text.split(sep, 1)[0].strip().rstrip(" .…,:;-–—")
@@ -117,7 +160,6 @@ def clean_card_headline(raw: str, max_words: int = 14) -> str:
     while len(words) > 4 and words[-1].casefold().strip("«»\"':;,.") in allowed_dangling:
         words.pop()
     cleaned = " ".join(words).strip().rstrip(" ,:;-–—")
-    # Balance quotes if truncation cut inside a quote
     if cleaned.count("«") > cleaned.count("»"):
         cleaned += "»"
     if cleaned.count('"') % 2 == 1:
@@ -142,11 +184,11 @@ def clean_card_body(raw: str, headline: str = "") -> str:
         if s.endswith("..."):
             continue
         kept.append(s)
-        if len(" ".join(kept)) >= 320:
+        if len(" ".join(kept)) >= 300:
             break
     result = " ".join(kept).strip()
-    if len(result) > 360:
-        result = result[:357].rsplit(" ", 1)[0].rstrip(",;:-") + "…"
+    if len(result) > 330:
+        result = result[:327].rsplit(" ", 1)[0].rstrip(",;:-") + "…"
     return result
 
 
@@ -179,6 +221,115 @@ def _prepare_rgb_image(raw: bytes) -> Image.Image:
         return img.convert("RGB")
 
 
+def _image_ahash(img: Image.Image) -> int:
+    """8x8 perceptual average hash to avoid repeating identical photos on Slide 1 and Slide 2."""
+    tiny = img.convert("L").resize((8, 8), Image.BILINEAR)
+    pixels = list(tiny.getdata())
+    avg = sum(pixels) / 64.0
+    bits = 0
+    for px in pixels:
+        bits = (bits << 1) | (1 if px >= avg else 0)
+    return bits
+
+
+def _hamming_distance(h1: int, h2: int) -> int:
+    return (h1 ^ h2).bit_count()
+
+
+def fetch_article_extra_images(
+    article_url: str,
+    primary_raw_image: bytes,
+    *,
+    session: requests.Session | None = None,
+    max_extra: int = 2,
+    timeout: int = 10,
+) -> list[bytes]:
+    """Fetch up to `max_extra` distinct real photos from inside the article body for Slide 2 / Slide 3."""
+    if not article_url or not article_url.startswith("http") or "t.me/" in article_url or "instagram.com/" in article_url:
+        return []
+    http = session or requests.Session()
+    try:
+        resp = http.get(
+            article_url,
+            timeout=timeout,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; UAStarsBot/1.0)"},
+        )
+        if resp.status_code >= 400 or not resp.text or "<html" not in resp.text[:600].lower():
+            return []
+    except Exception:
+        return []
+
+    try:
+        soup = BeautifulSoup(resp.text, "html.parser")
+    except Exception:
+        return []
+
+    # Remove related-news sidebars, navs, and footers so we only grab photos of THIS story.
+    for noisy in soup.select("aside, footer, nav, header, .related, .read-also, .recommendations, .popular"):
+        noisy.decompose()
+
+    container = (
+        soup.select_one("article, .article__content, .article-body, .post_text, .entry-content, main")
+        or soup
+    )
+
+    candidate_urls: list[str] = []
+    for node in container.select("figure img, picture source, article img, p img, .article__content img, img"):
+        raw_candidates: list[str] = []
+        srcset = node.get("srcset") or node.get("data-srcset") or ""
+        if srcset:
+            parts = [p.strip().split()[0] for p in srcset.split(",") if p.strip()]
+            if parts:
+                raw_candidates.append(parts[-1])  # highest-res entry in srcset
+        for attr in ("data-src", "data-original", "data-lazy-src", "src"):
+            val = (node.get(attr) or "").strip()
+            if val:
+                raw_candidates.append(val)
+
+        # Skip explicitly tiny HTML dimensions
+        w_attr = str(node.get("width") or "").strip()
+        h_attr = str(node.get("height") or "").strip()
+        if w_attr.isdigit() and int(w_attr) < 320:
+            continue
+        if h_attr.isdigit() and int(h_attr) < 220:
+            continue
+
+        for raw_u in raw_candidates:
+            if raw_u.startswith("data:"):
+                continue
+            full_u = urljoin(article_url, raw_u)
+            if not full_u.startswith("http") or _JUNK_IMG_URL_RE.search(full_u):
+                continue
+            if full_u not in candidate_urls:
+                candidate_urls.append(full_u)
+
+    if not candidate_urls:
+        return []
+
+    primary_hash = _image_ahash(_prepare_rgb_image(primary_raw_image))
+    seen_hashes = [primary_hash]
+    extras: list[bytes] = []
+
+    for img_url in candidate_urls[:10]:
+        try:
+            r = http.get(img_url, timeout=8, headers={"User-Agent": "Mozilla/5.0 (compatible; UAStarsBot/1.0)"})
+            if r.status_code >= 400 or len(r.content) < 10_000:
+                continue
+            im = _prepare_rgb_image(r.content)
+            if im.width < 400 or im.height < 280:
+                continue
+            h_val = _image_ahash(im)
+            if any(_hamming_distance(h_val, prev) <= 6 for prev in seen_hashes):
+                continue
+            seen_hashes.append(h_val)
+            extras.append(r.content)
+            if len(extras) >= max_extra:
+                break
+        except Exception:
+            continue
+    return extras
+
+
 def _draw_progress_bars(overlay: ImageDraw.ImageDraw, active_index: int, total: int = 2) -> None:
     if total < 2:
         return
@@ -193,32 +344,32 @@ def _draw_progress_bars(overlay: ImageDraw.ImageDraw, active_index: int, total: 
         overlay.rounded_rectangle((x0, y, x0 + bar_w, y + 7), radius=4, fill=color)
 
 
-def _draw_brand_chip(overlay: ImageDraw.ImageDraw, label: str, y: int = 66) -> None:
-    font = _load_font(23, bold=True)
+def _draw_brand_chip(overlay: ImageDraw.ImageDraw, label: str, y: int = 62) -> None:
+    font = _load_font(22, bold=True)
     bbox = overlay.textbbox((0, 0), label, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    pad_x, pad_y = 20, 11
-    chip_w = tw + pad_x * 2 + 20
+    pad_x, pad_y = 18, 10
+    chip_w = tw + pad_x * 2 + 18
     chip_h = th + pad_y * 2 + 4
     x0 = 64
     overlay.rounded_rectangle(
         (x0, y, x0 + chip_w, y + chip_h),
         radius=chip_h // 2,
-        fill=(11, 13, 19, 175),
-        outline=(255, 255, 255, 55),
+        fill=(11, 13, 19, 185),
+        outline=(255, 255, 255, 58),
         width=1,
     )
     dot_r = 5
     cy = y + chip_h // 2
-    overlay.ellipse((x0 + 18 - dot_r, cy - dot_r, x0 + 18 + dot_r, cy + dot_r), fill=(*ACCENT_LIME, 255))
-    overlay.text((x0 + 34, y + pad_y - bbox[1] + 2), label, font=font, fill=(*WHITE, 255))
+    overlay.ellipse((x0 + 17 - dot_r, cy - dot_r, x0 + 17 + dot_r, cy + dot_r), fill=(*ACCENT_LIME, 255))
+    overlay.text((x0 + 32, y + pad_y - bbox[1] + 2), label, font=font, fill=(*WHITE, 255))
 
 
 def _has_center_vertical_seam(img: Image.Image) -> bool:
     """Detect 2-person side-by-side split collages common in Ukrainian tabloid thumbnails."""
     w, h = img.size
-    if w / max(h, 1) < 1.25:
+    if w / max(h, 1) < 1.2:
         return False
     small_w, small_h = 200, 120
     thumb = img.convert("RGB").resize((small_w, small_h), Image.BILINEAR)
@@ -240,119 +391,164 @@ def _has_center_vertical_seam(img: Image.Image) -> bool:
     return center_jump >= 22.0 and center_jump >= max(neighbor_avg * 2.1, neighbor_avg + 14.0)
 
 
-def _compose_cover_backdrop(base: Image.Image, *, total_slides: int) -> Image.Image:
-    """Fit portrait/square photos full-bleed, while preserving full width on wide 16:9 & split-collage photos."""
+def _extract_split_collage_portrait(base: Image.Image, side: str = "right") -> bytes:
+    """Crop a clean individual portrait half from a 2-person [Left | Right] split collage."""
+    w, h = base.size
+    mid = w // 2
+    margin = max(4, w // 120)
+    box = (0, 0, max(mid - margin, 10), h) if side == "left" else (min(mid + margin, w - 10), 0, w, h)
+    half = base.crop(box)
+    buf = io.BytesIO()
+    half.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+def _place_uncropped_top_photo(
+    base: Image.Image,
+    *,
+    hero_top: int,
+    max_hero_bottom: int,
+) -> tuple[Image.Image, int]:
+    """Place ANY photo on a 1080x1350 dark editorial canvas with ZERO horizontal face cropping.
+
+    - Landscape photos (w > h): scaled to full 1080px width (0% horizontal crop!). If proportional height
+      exceeds the available slot, scaled down slightly with soft blurred side blend so 100% of image still fits.
+    - Portrait/square photos (w <= h): fitted cleanly into the upper photo slot with top-third face centering.
+    Returns (rgba_canvas, actual_photo_bottom_y).
+    """
     w, h = base.size
     ratio = w / max(h, 1)
-    is_wide_or_split = ratio >= 1.52 or _has_center_vertical_seam(base)
+    avail_h = max(max_hero_bottom - hero_top, 460)
 
-    if not is_wide_or_split:
-        fitted = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.24))
-        fitted = ImageEnhance.Contrast(fitted).enhance(1.06)
-        fitted = ImageEnhance.Color(fitted).enhance(1.05)
-        canvas = fitted.convert("RGBA")
-
-        alpha_col = Image.new("L", (1, CARD_H), 0)
-        px = alpha_col.load()
-        for y in range(CARD_H):
-            if y < 190:
-                px[0, y] = int(125 * (1 - y / 190) ** 1.4)
-            elif y > 500:
-                t = (y - 500) / (CARD_H - 500)
-                px[0, y] = min(248, int(252 * (t**1.35)))
-        grad_mask = alpha_col.resize((CARD_W, CARD_H), Image.BILINEAR)
-        dark_layer = Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 255))
-        canvas.paste(dark_layer, (0, 0), mask=grad_mask)
-        return canvas
-
-    # Wide 16:9 / 2-face split collage: preserve full horizontal width so both faces stay intact.
-    ambient = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.35))
-    ambient = ambient.filter(ImageFilter.GaussianBlur(radius=36))
+    # Ambient blurred dark canvas behind everything (no dead black borders).
+    ambient = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.3))
+    ambient = ambient.filter(ImageFilter.GaussianBlur(radius=38))
     canvas = Image.alpha_composite(
         ambient.convert("RGBA"),
-        Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 212)),
+        Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 218)),
     )
 
-    hero_top = 114 if total_slides >= 2 else 98
-    hero_h = min(max(round(CARD_W * h / max(w, 1)), 540), 760)
-    hero = ImageOps.fit(base, (CARD_W, hero_h), method=Image.LANCZOS, centering=(0.5, 0.22))
-    hero = ImageEnhance.Contrast(hero).enhance(1.06)
-    hero = ImageEnhance.Color(hero).enhance(1.05)
+    enhanced = ImageEnhance.Contrast(base).enhance(1.05)
+    enhanced = ImageEnhance.Color(enhanced).enhance(1.04)
 
-    # Smooth feather at top (28px) and bottom (170px) so hero blends into the ambient dark card.
-    mask_col = Image.new("L", (1, hero_h), 255)
+    if ratio > 1.02:
+        # Landscape photo: preserve 100% of left-to-right width (ZERO horizontal crop!).
+        prop_h = round(CARD_W * h / max(w, 1))
+        if prop_h <= avail_h:
+            disp_w, disp_h = CARD_W, prop_h
+        else:
+            scale = avail_h / prop_h
+            disp_w, disp_h = max(round(CARD_W * scale), 600), avail_h
+        hero = enhanced.resize((disp_w, disp_h), Image.LANCZOS)
+        x_offset = (CARD_W - disp_w) // 2
+    else:
+        # Portrait or square photo: fill the upper slot cleanly, keeping heads/eyes in upper third.
+        disp_w, disp_h = CARD_W, avail_h
+        hero = ImageOps.fit(enhanced, (disp_w, disp_h), method=Image.LANCZOS, centering=(0.5, 0.2))
+        x_offset = 0
+
+    # Smooth feather at top (20px) and bottom (120px) into the dark editorial canvas.
+    mask_col = Image.new("L", (1, disp_h), 255)
     mpx = mask_col.load()
-    top_fade = 28
-    bot_fade = 175
-    for y in range(hero_h):
+    top_fade = 18
+    bot_fade = min(130, disp_h // 3)
+    for y in range(disp_h):
         if y < top_fade:
             mpx[0, y] = int(255 * (y / top_fade) ** 0.8)
-        elif y > hero_h - bot_fade:
-            t = (hero_h - y) / bot_fade
-            mpx[0, y] = int(255 * (t**1.15))
-    hero_rgba = hero.convert("RGBA")
-    hero_rgba.putalpha(mask_col.resize((CARD_W, hero_h), Image.BILINEAR))
-    canvas.alpha_composite(hero_rgba, (0, hero_top))
+        elif y > disp_h - bot_fade:
+            t = (disp_h - y) / max(bot_fade, 1)
+            mpx[0, y] = int(255 * (t**1.1))
 
-    # Ensure bottom headline region has deep contrast.
+    hero_rgba = hero.convert("RGBA")
+    hero_rgba.putalpha(mask_col.resize((disp_w, disp_h), Image.BILINEAR))
+    canvas.alpha_composite(hero_rgba, (x_offset, hero_top))
+
+    photo_bottom = hero_top + disp_h
+    # Deep dark gradient below photo_bottom - 90 so text below is 100% razor-sharp.
     bot_col = Image.new("L", (1, CARD_H), 0)
     bpx = bot_col.load()
-    fade_start = hero_top + hero_h - 150
-    for y in range(max(fade_start, 0), CARD_H):
+    fade_start = max(photo_bottom - 95, 0)
+    for y in range(fade_start, CARD_H):
         t = (y - fade_start) / max(CARD_H - fade_start, 1)
-        bpx[0, y] = min(246, int(250 * (t**1.2)))
+        bpx[0, y] = min(248, int(252 * (t**0.9)))
     canvas.paste(
         Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 255)),
         (0, 0),
         mask=bot_col.resize((CARD_W, CARD_H), Image.BILINEAR),
     )
-    return canvas
+    return canvas, photo_bottom
 
 
 def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: int = 2) -> bytes:
-    """Render Slide 1: 1080x1350 photo + dark gradient + badge + bold 2-tone headline."""
+    """Render Slide 1: uncropped top photo (100% faces visible!) + badge + bold 2-tone headline."""
     base = _prepare_rgb_image(raw_image)
-    canvas = _compose_cover_backdrop(base, total_slides=total_slides)
+    w, h = base.size
+    is_true_portrait = (w / max(h, 1)) <= 0.92
 
-    ui = Image.new("RGBA", (CARD_W, CARD_H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(ui)
-
-    _draw_progress_bars(draw, active_index=0, total=total_slides)
-    _draw_brand_chip(draw, spec.brand_label, y=64 if total_slides >= 2 else 48)
-
-    headline = clean_card_headline(spec.headline)
+    probe_img = Image.new("RGBA", (CARD_W, CARD_H), (0, 0, 0, 0))
+    probe_draw = ImageDraw.Draw(probe_img)
+    headline = clean_card_headline(_strip_pillow_emojis(spec.headline), entity_label=spec.entity_label)
     max_text_w = CARD_W - 128
 
-    chosen_font = _load_font(58, bold=True)
+    chosen_font = _load_font(56, bold=True)
     lines: list[str] = []
-    chosen_size = 58
-    for size in (62, 58, 54, 50, 46):
+    chosen_size = 56
+    for size in (58, 54, 50, 46, 42):
         font = _load_font(size, bold=True)
-        wrapped = _wrap_lines(draw, headline, font, max_text_w)
+        wrapped = _wrap_lines(probe_draw, headline, font, max_text_w)
         if len(wrapped) <= 4:
             chosen_font = font
             chosen_size = size
             lines = wrapped
             break
     if not lines:
-        chosen_font = _load_font(44, bold=True)
-        chosen_size = 44
-        lines = _wrap_lines(draw, headline, chosen_font, max_text_w)[:5]
+        chosen_font = _load_font(40, bold=True)
+        chosen_size = 40
+        lines = _wrap_lines(probe_draw, headline, chosen_font, max_text_w)[:5]
 
     line_step = int(chosen_size * 1.22)
-    footer_space = 135 if total_slides >= 2 else 75
+    footer_space = 128 if total_slides >= 2 else 72
     text_block_h = len(lines) * line_step
-    text_top = CARD_H - footer_space - text_block_h - 18
+    text_top = CARD_H - footer_space - text_block_h - 14
+    badge_top = text_top - 72
 
-    # Category pill badge (+ optional celebrity tag) right above the headline.
+    if is_true_portrait:
+        # True vertical portrait photo (e.g. 4:5 or 9:16): full-bleed looks natural with 0% side face cutoff.
+        fitted = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.2))
+        fitted = ImageEnhance.Contrast(fitted).enhance(1.05)
+        canvas = fitted.convert("RGBA")
+        alpha_col = Image.new("L", (1, CARD_H), 0)
+        px = alpha_col.load()
+        for y in range(CARD_H):
+            if y < 170:
+                px[0, y] = int(125 * (1 - y / 170) ** 1.4)
+            elif y > 520:
+                t = (y - 520) / (CARD_H - 520)
+                px[0, y] = min(248, int(252 * (t**1.3)))
+        canvas.paste(
+            Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 255)),
+            (0, 0),
+            mask=alpha_col.resize((CARD_W, CARD_H), Image.BILINEAR),
+        )
+    else:
+        # Any landscape or square photo: NEVER crop left/right sides! Place complete photo above badges.
+        hero_top = 116 if total_slides >= 2 else 98
+        canvas, _ = _place_uncropped_top_photo(base, hero_top=hero_top, max_hero_bottom=badge_top + 28)
+
+    ui = Image.new("RGBA", (CARD_W, CARD_H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ui)
+
+    _draw_progress_bars(draw, active_index=0, total=total_slides)
+    _draw_brand_chip(draw, spec.brand_label, y=60 if total_slides >= 2 else 46)
+
     badge_text, badge_bg, badge_fg = CATEGORY_BADGES.get(spec.category, ("ІНСАЙД", ACCENT_LIME, DARK_BG))
-    badge_font = _load_font(24, bold=True)
+    badge_font = _load_font(23, bold=True)
     bb = draw.textbbox((0, 0), badge_text, font=badge_font)
     bw, bh = bb[2] - bb[0], bb[3] - bb[1]
-    bx, by = 64, text_top - bh - 46
-    pill_w, pill_h = bw + 38, bh + 22
+    bx, by = 64, text_top - bh - 44
+    pill_w, pill_h = bw + 36, bh + 20
     draw.rounded_rectangle((bx, by, bx + pill_w, by + pill_h), radius=pill_h // 2, fill=(*badge_bg, 255))
-    draw.text((bx + 19, by + 11 - bb[1]), badge_text, font=badge_font, fill=(*badge_fg, 255))
+    draw.text((bx + 18, by + 10 - bb[1]), badge_text, font=badge_font, fill=(*badge_fg, 255))
 
     if spec.entity_label:
         ent_text = spec.entity_label.upper()
@@ -361,34 +557,31 @@ def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: in
         ex = bx + pill_w + 14
         if ex + ew + 38 < CARD_W - 64:
             draw.rounded_rectangle(
-                (ex, by, ex + ew + 36, by + pill_h),
+                (ex, by, ex + ew + 34, by + pill_h),
                 radius=pill_h // 2,
-                fill=(255, 255, 255, 34),
-                outline=(255, 255, 255, 70),
+                fill=(255, 255, 255, 36),
+                outline=(255, 255, 255, 72),
                 width=1,
             )
-            draw.text((ex + 18, by + 11 - eb[1]), ent_text, font=badge_font, fill=(*WHITE, 255))
+            draw.text((ex + 17, by + 10 - eb[1]), ent_text, font=badge_font, fill=(*WHITE, 255))
 
-    # Draw headline lines: crisp white + final punchline highlighted in electric lime.
     highlight_idx = len(lines) - 1 if len(lines) >= 2 else 0
     for idx, line in enumerate(lines):
         y = text_top + idx * line_step
         color = ACCENT_LIME if idx == highlight_idx else WHITE
-        draw.text((64, y + 3), line, font=chosen_font, fill=(0, 0, 0, 150))
+        draw.text((64, y + 3), line, font=chosen_font, fill=(0, 0, 0, 155))
         draw.text((64, y), line, font=chosen_font, fill=(*color, 255))
 
     if total_slides >= 2:
-        cta_font = _load_font(28, bold=False)
-        cta_y = CARD_H - 96
-        draw.text((64, cta_y), "Гортай подробиці →", font=cta_font, fill=(*MUTED_WHITE, 235))
-        # Circular lime arrow button on bottom right
-        btn_r = 33
+        cta_font = _load_font(27, bold=False)
+        cta_y = CARD_H - 92
+        draw.text((64, cta_y), "Гортай фото та деталі →", font=cta_font, fill=(*MUTED_WHITE, 235))
+        btn_r = 32
         cx, cy = CARD_W - 64 - btn_r, cta_y + 14
         draw.ellipse((cx - btn_r, cy - btn_r, cx + btn_r, cy + btn_r), fill=(*ACCENT_LIME, 255))
-        # Vector arrow ->
-        draw.line((cx - 13, cy, cx + 12, cy), fill=(*DARK_BG, 255), width=4)
-        draw.line((cx + 3, cy - 10, cx + 13, cy), fill=(*DARK_BG, 255), width=4)
-        draw.line((cx + 3, cy + 10, cx + 13, cy), fill=(*DARK_BG, 255), width=4)
+        draw.line((cx - 12, cy, cx + 11, cy), fill=(*DARK_BG, 255), width=4)
+        draw.line((cx + 3, cy - 9, cx + 12, cy), fill=(*DARK_BG, 255), width=4)
+        draw.line((cx + 3, cy + 9, cx + 12, cy), fill=(*DARK_BG, 255), width=4)
 
     out_img = Image.alpha_composite(canvas, ui).convert("RGB")
     buf = io.BytesIO()
@@ -396,83 +589,69 @@ def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: in
     return buf.getvalue()
 
 
-def render_details_card(raw_image: bytes, spec: ViralCardSpec) -> bytes:
-    """Render Slide 2: cohesive blurred dark backdrop + full story facts + polarizing comment question."""
+def render_details_card(
+    raw_image: bytes,
+    spec: ViralCardSpec,
+    *,
+    slide_index: int = 1,
+    total_slides: int = 2,
+    show_question: bool = True,
+) -> bytes:
+    """Render Slide 2+ WITH A REAL SHARP PHOTO on top + concise story text & debate question below."""
     base = _prepare_rgb_image(raw_image)
-    bg = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.3))
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=34))
 
-    canvas = bg.convert("RGBA")
-    dark_veil = Image.new("RGBA", (CARD_W, CARD_H), (11, 13, 19, 218))
-    canvas = Image.alpha_composite(canvas, dark_veil)
+    probe_img = Image.new("RGBA", (CARD_W, CARD_H), (0, 0, 0, 0))
+    probe_draw = ImageDraw.Draw(probe_img)
+    inner_w = CARD_W - 128
+
+    headline = clean_card_headline(_strip_pillow_emojis(spec.headline), max_words=13, entity_label=spec.entity_label)
+    body_text = _strip_pillow_emojis(clean_card_body(spec.body, headline=headline) or headline)
+    question_text = _strip_pillow_emojis(spec.question or "А що ви думаєте про цю історію?")
+
+    body_font = _load_font(34, bold=False)
+    q_label_font = _load_font(21, bold=True)
+    q_font = _load_font(31, bold=True)
+    footer_font = _load_font(22, bold=False)
+
+    body_lines = _wrap_lines(probe_draw, body_text, body_font, inner_w - 26)[:5]
+    q_lines = _wrap_lines(probe_draw, question_text, q_font, inner_w)[:2] if (show_question and question_text) else []
+
+    body_block_h = len(body_lines) * 46
+    q_block_h = (len(q_lines) * 42 + 64) if q_lines else 0
+    footer_h = 74
+    total_text_h = body_block_h + q_block_h + footer_h + 24
+
+    text_start_y = CARD_H - total_text_h
+    hero_top = 116
+    # Give the real photo on Slide 2 maximum upper canvas space (at least 540..760px tall!)
+    canvas, _ = _place_uncropped_top_photo(base, hero_top=hero_top, max_hero_bottom=text_start_y + 10)
 
     ui = Image.new("RGBA", (CARD_W, CARD_H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(ui)
 
-    _draw_progress_bars(draw, active_index=1, total=2)
-    _draw_brand_chip(draw, f"{spec.brand_label} · ПОДРОБИЦІ", y=64)
+    _draw_progress_bars(draw, active_index=slide_index, total=total_slides)
+    chip_title = f"{spec.brand_label} · ПОДРОБИЦІ" if slide_index == 1 else f"{spec.brand_label} · ФОТО"
+    _draw_brand_chip(draw, chip_title, y=60)
 
-    card_x0, card_x1 = 64, CARD_W - 64
-    inner_w = card_x1 - card_x0 - 88
+    # Vertical lime accent bar next to the story paragraph
+    bar_h = max(body_block_h - 8, 36)
+    draw.rounded_rectangle((64, text_start_y + 4, 72, text_start_y + 4 + bar_h), radius=4, fill=(*ACCENT_LIME, 255))
 
-    headline = clean_card_headline(spec.headline, max_words=13)
-    body_text = clean_card_body(spec.body, headline=headline) or headline
-    question_text = (spec.question or "А що ви думаєте про цю історію?").strip()
-
-    title_font = _load_font(38, bold=True)
-    body_font = _load_font(34, bold=False)
-    q_label_font = _load_font(22, bold=True)
-    q_font = _load_font(33, bold=True)
-    footer_font = _load_font(23, bold=False)
-
-    title_lines = _wrap_lines(draw, headline, title_font, inner_w)[:3]
-    body_lines = _wrap_lines(draw, body_text, body_font, inner_w)[:7]
-    q_lines = _wrap_lines(draw, question_text, q_font, inner_w)[:3]
-
-    # Main story glass card
-    card_top = 168
-    title_h = len(title_lines) * 48
-    body_h = len(body_lines) * 48
-    card_h = 56 + title_h + 28 + body_h + 56
-    draw.rounded_rectangle(
-        (card_x0, card_top, card_x1, card_top + card_h),
-        radius=32,
-        fill=(255, 255, 255, 18),
-        outline=(255, 255, 255, 42),
-        width=2,
-    )
-    # Accent vertical bar inside top of card
-    draw.rounded_rectangle((card_x0 + 36, card_top + 44, card_x0 + 44, card_top + 44 + title_h - 8), radius=4, fill=(*ACCENT_LIME, 255))
-
-    cy = card_top + 42
-    for line in title_lines:
-        draw.text((card_x0 + 62, cy), line, font=title_font, fill=(*WHITE, 255))
-        cy += 48
-
-    cy += 22
+    cy = text_start_y
     for line in body_lines:
-        draw.text((card_x0 + 44, cy), line, font=body_font, fill=(*MUTED_WHITE, 245))
-        cy += 48
+        draw.text((92, cy), line, font=body_font, fill=(*WHITE, 248))
+        cy += 46
 
-    # Debate / Comment-bait box
-    q_top = card_top + card_h + 36
-    q_box_h = 46 + 34 + len(q_lines) * 44 + 42
-    draw.rounded_rectangle(
-        (card_x0, q_top, card_x1, q_top + q_box_h),
-        radius=28,
-        fill=(221, 248, 79, 22),
-        outline=(*ACCENT_LIME, 190),
-        width=2,
-    )
-    draw.text((card_x0 + 44, q_top + 32), "ОБГОВОРЕННЯ В КОМЕНТАРЯХ", font=q_label_font, fill=(*ACCENT_LIME, 255))
-    qy = q_top + 74
-    for line in q_lines:
-        draw.text((card_x0 + 44, qy), line, font=q_font, fill=(*WHITE, 255))
-        qy += 44
+    if q_lines:
+        cy += 22
+        draw.text((64, cy), "ОБГОВОРЕННЯ В КОМЕНТАРЯХ:", font=q_label_font, fill=(*ACCENT_LIME, 235))
+        cy += 32
+        for line in q_lines:
+            draw.text((64, cy), line, font=q_font, fill=(*WHITE, 255))
+            cy += 42
 
-    # Telegram funnel footer at bottom
-    footer = "Більше інсайдів першими — у нашому Telegram (посилання в біо)"
-    draw.text((64, CARD_H - 86), footer, font=footer_font, fill=(*MUTED_WHITE, 195))
+    footer = "Більше інсайдів і фото — у Telegram «Зірки UA» (лінк у профілі)"
+    draw.text((64, CARD_H - 60), footer, font=footer_font, fill=(*MUTED_WHITE, 185))
 
     out_img = Image.alpha_composite(canvas, ui).convert("RGB")
     buf = io.BytesIO()
@@ -480,12 +659,70 @@ def render_details_card(raw_image: bytes, spec: ViralCardSpec) -> bytes:
     return buf.getvalue()
 
 
-def render_carousel_slides(raw_image: bytes, spec: ViralCardSpec) -> list[bytes]:
-    """Return [slide1_cover_jpeg, slide2_details_jpeg]."""
-    return [
-        render_cover_card(raw_image, spec, total_slides=2),
-        render_details_card(raw_image, spec),
-    ]
+def render_carousel_slides(
+    raw_image: bytes,
+    spec: ViralCardSpec,
+    *,
+    extra_images: list[bytes] | None = None,
+) -> list[bytes]:
+    """Build a 2- or 3-slide carousel where EVERY slide shows a real, sharp celebrity photo."""
+    secondary_photos = list(extra_images or [])
+
+    # If the article didn't supply a 2nd photo, check if Slide 1 is a 2-person [Left | Right] split collage:
+    # extract a sharp individual portrait half so Slide 2 shows a distinct close-up portrait without any seam!
+    if not secondary_photos:
+        base = _prepare_rgb_image(raw_image)
+        if _has_center_vertical_seam(base):
+            secondary_photos.append(_extract_split_collage_portrait(base, side="right"))
+        else:
+            secondary_photos.append(raw_image)
+
+    secondary_photos = secondary_photos[:2]
+    total_slides = 1 + len(secondary_photos)
+
+    slides = [render_cover_card(raw_image, spec, total_slides=total_slides)]
+
+    if len(secondary_photos) == 1:
+        slides.append(
+            render_details_card(
+                secondary_photos[0],
+                spec,
+                slide_index=1,
+                total_slides=total_slides,
+                show_question=True,
+            )
+        )
+    else:
+        # 3-photo story: split body across Slide 2 and Slide 3 so every slide has a fresh photo + bite-sized text!
+        sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?…])\s+", clean_card_body(spec.body, headline=spec.headline) or spec.body)
+            if s.strip()
+        ]
+        mid = max(1, len(sentences) // 2)
+        part1 = " ".join(sentences[:mid]) or spec.body
+        part2 = " ".join(sentences[mid:]) or spec.question
+
+        spec_s2 = ViralCardSpec(
+            headline=spec.headline,
+            body=part1,
+            question="",
+            category=spec.category,
+            entity_label=spec.entity_label,
+            brand_label=spec.brand_label,
+        )
+        spec_s3 = ViralCardSpec(
+            headline=spec.headline,
+            body=part2,
+            question=spec.question,
+            category=spec.category,
+            entity_label=spec.entity_label,
+            brand_label=spec.brand_label,
+        )
+        slides.append(render_details_card(secondary_photos[0], spec_s2, slide_index=1, total_slides=3, show_question=False))
+        slides.append(render_details_card(secondary_photos[1], spec_s3, slide_index=2, total_slides=3, show_question=True))
+
+    return slides
 
 
 def render_reel_mp4(raw_image: bytes, spec: ViralCardSpec, duration_sec: int = 7) -> bytes | None:

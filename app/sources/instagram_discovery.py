@@ -142,7 +142,7 @@ class InstagramBusinessDiscoverySource(BaseSource):
             if datetime.now(UTC) - published_at.astimezone(UTC) > timedelta(hours=self.max_age_hours):
                 return None, False
 
-        image_url, video_url = self._extract_media_urls(media)
+        image_url, video_url, extra_images = self._extract_media_urls(media)
         caption = compact_whitespace(str(media.get("caption") or ""))
         did_transcribe = False
 
@@ -183,22 +183,23 @@ class InstagramBusinessDiscoverySource(BaseSource):
                     "entity_hint": entity_name,
                     **({"image_url": image_url} if image_url else {}),
                     **({"video_url": video_url} if video_url else {}),
+                    **({"extra_image_urls": extra_images} if extra_images else {}),
                 },
             ),
             did_transcribe,
         )
 
     @staticmethod
-    def _extract_media_urls(media: dict[str, Any]) -> tuple[str, str]:
+    def _extract_media_urls(media: dict[str, Any]) -> tuple[str, str, list[str]]:
         mtype = str(media.get("media_type") or "").upper()
         media_url = str(media.get("media_url") or "").strip()
         thumb_url = str(media.get("thumbnail_url") or "").strip()
 
         if mtype == "VIDEO":
-            return thumb_url, media_url
+            return thumb_url, media_url, []
         if mtype == "CAROUSEL_ALBUM":
             children = ((media.get("children") or {}).get("data")) or []
-            first_img = ""
+            imgs: list[str] = []
             first_vid = ""
             for child in children:
                 ctype = str(child.get("media_type") or "").upper()
@@ -206,9 +207,10 @@ class InstagramBusinessDiscoverySource(BaseSource):
                 cthumb = str(child.get("thumbnail_url") or "").strip()
                 if ctype == "VIDEO" and curl and not first_vid:
                     first_vid = curl
-                    if not first_img and cthumb:
-                        first_img = cthumb
-                elif curl and not first_img:
-                    first_img = curl
-            return first_img or thumb_url or media_url, first_vid
-        return media_url or thumb_url, ""
+                    if cthumb and cthumb not in imgs:
+                        imgs.append(cthumb)
+                elif curl and curl not in imgs:
+                    imgs.append(curl)
+            primary_img = imgs[0] if imgs else (thumb_url or media_url)
+            return primary_img, first_vid, imgs[1:3]
+        return media_url or thumb_url, "", []

@@ -60,7 +60,7 @@ _NUMBER_WITH_UNIT_RE = re.compile(
 )
 
 _METADATA_IN_SNIPPET_RE = re.compile(
-    r"(?:^|\s)(?:image_url|imageUrl|source_image_url|video_url|videoUrl)\s*=\s*\S+",
+    r"(?:^|\s)(?:image_url|imageUrl|source_image_url|extra_image_url|video_url|videoUrl)\s*=\s*\S+",
     re.IGNORECASE,
 )
 

@@ -42,7 +42,7 @@ from app.utils.text import hashtagify, truncate
 log = structlog.get_logger()
 
 METADATA_MARKER_RE = re.compile(
-    r"(?:^|\s)(?:image_url|imageUrl|source_image_url|video_url|videoUrl)\s*=\s*\S+",
+    r"(?:^|\s)(?:image_url|imageUrl|source_image_url|extra_image_url|video_url|videoUrl)\s*=\s*\S+",
     re.IGNORECASE,
 )
 
