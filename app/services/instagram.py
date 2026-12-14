@@ -38,6 +38,7 @@ from app.services.instagram_cards import (
     render_reel_mp4,
 )
 from app.services.relevance import is_russian_article
+from app.services.video_clipper import download_video_bounded, render_clipped_star_reel_mp4
 from app.utils.dates import KYIV_TZ
 from app.utils.text import strip_emojis
 
@@ -116,6 +117,15 @@ _NUMBERS_OR_MONEY_RE = re.compile(r"\b\d+\s*(тис|млн|грн|\$|дол|єв
 _QUOTE_RE = re.compile(r"[«\"„].{4,80}[»\"”]")
 
 
+def extract_item_video_url(item: NormalizedItem) -> str | None:
+    raw_value = f"{item.raw_body or ''}\n{item.raw_snippet or ''}"
+    marker = "video_url="
+    if marker not in raw_value:
+        return None
+    candidate = raw_value.split(marker, 1)[1].split("\n", 1)[0].split()[0].strip()
+    return candidate if candidate.startswith("http") else None
+
+
 def instagram_virality_score(item: NormalizedItem) -> int:
     """Estimate 0..100 cold-feed virality potential on Instagram."""
     if is_russian_article(item.title, item.raw_snippet):
@@ -146,6 +156,10 @@ def instagram_virality_score(item: NormalizedItem) -> int:
     if _QUOTE_RE.search(item.title or ""):
         score += 7
     if _NUMBERS_OR_MONEY_RE.search(text):
+        score += 6
+    if extract_item_video_url(item):
+        score += 10
+    if (item.source_name or "").endswith(("Telegram", "Discovery", "Social")):
         score += 6
     if item.relevance_score >= 85:
         score += 5
@@ -480,7 +494,8 @@ class InstagramMirror:
     def mirror(self, item_id: int, item: NormalizedItem, telegram_text: str, image_url: str | None) -> str | None:
         if not self.enabled:
             return None
-        if not image_url:
+        video_url_src = extract_item_video_url(item)
+        if not image_url and not video_url_src:
             log.info("instagram_skipped", reason="no_image", item_id=item_id)
             return None
         reason = (
@@ -493,13 +508,18 @@ class InstagramMirror:
             return None
         try:
             self._load_token()
-            raw_image = self._download(image_url)
+            raw_image = self._download(image_url) if image_url else None
             fmt = (self.settings.instagram_format or "carousel").strip().lower()
             v_score = instagram_virality_score(item)
-            effective_fmt = ("reels" if v_score >= 80 else "carousel") if fmt == "auto" else fmt
+            if fmt == "auto":
+                effective_fmt = "reels" if (video_url_src or v_score >= 80) else "carousel"
+            else:
+                effective_fmt = fmt
             handles = matched_star_handles(item)
 
             if effective_fmt == "raw":
+                if not raw_image:
+                    return None
                 jpeg = to_instagram_jpeg(raw_image)
                 public_url = self._host_media(item_id, jpeg, suffix="jpg")
                 media_id = self._publish_single(public_url, instagram_caption(telegram_text, item), handles=handles)
@@ -510,19 +530,35 @@ class InstagramMirror:
                 used_fmt = effective_fmt
                 if effective_fmt == "reels":
                     try:
-                        mp4 = render_reel_mp4(raw_image, spec)
+                        mp4: bytes | None = None
+                        if video_url_src:
+                            vid_bytes = download_video_bounded(video_url_src, session=self.http)
+                            if vid_bytes:
+                                mp4 = render_clipped_star_reel_mp4(
+                                    vid_bytes,
+                                    spec,
+                                    api_key=self.settings.openai_api_key,
+                                    base_url=self.settings.openai_base_url,
+                                    chat_model=self.settings.openai_model,
+                                )
+                                used_fmt = "clipped_reel"
+                        if not mp4 and raw_image:
+                            mp4 = render_reel_mp4(raw_image, spec)
+                            used_fmt = "reels"
                         if mp4:
-                            video_url = self._host_media(item_id, mp4, suffix="mp4")
-                            media_id = self._publish_reel(video_url, caption)
+                            hosted_video_url = self._host_media(item_id, mp4, suffix="mp4")
+                            media_id = self._publish_reel(hosted_video_url, caption)
                     except Exception as reel_exc:
                         log.warning("instagram_reel_fallback_to_carousel", item_id=item_id, error=str(reel_exc)[:250])
                         media_id = ""
-                if not media_id and effective_fmt == "card":
+                if not media_id and effective_fmt == "card" and raw_image:
                     card_jpeg = render_cover_card(raw_image, spec, total_slides=1)
                     public_url = self._host_media(item_id, card_jpeg, suffix="jpg")
                     media_id = self._publish_single(public_url, caption, handles=handles)
                     used_fmt = "card"
                 if not media_id:
+                    if not raw_image:
+                        return None
                     slides = render_carousel_slides(raw_image, spec)
                     urls = [
                         self._host_media(item_id, slide_bytes, suffix=f"s{idx}.jpg")

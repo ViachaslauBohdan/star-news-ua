@@ -22,6 +22,7 @@ from app.services.relevance import RelevanceEngine, is_russian_article, ticket_h
 from app.services.rewrite import RewriteService
 from app.utils.dates import KYIV_TZ
 from app.sources.base import SourceConfig
+from app.sources.instagram_discovery import InstagramBusinessDiscoverySource
 from app.sources.optional_generic import build_generic_source
 from app.sources.social_stubs import InstagramSource
 from app.sources import (
@@ -933,8 +934,29 @@ class SourceRunner:
                         SourceConfig(name=row["name"], base_url=row["base_url"], type=row["type"]),
                         timeout=self.settings.http_timeout_seconds,
                         user_agent=self.settings.user_agent,
+                        openai_api_key=self.settings.openai_api_key,
+                        openai_base_url=self.settings.openai_base_url,
+                        max_age_hours=self.settings.max_item_age_hours or 8,
                     )
                 )
+        if self.settings.enable_instagram_discovery and self.settings.content_scope == "stars":
+            sources.append(
+                InstagramBusinessDiscoverySource(
+                    SourceConfig(
+                        name="Instagram Stars Discovery",
+                        base_url="https://www.instagram.com/",
+                        type="instagram_business_discovery",
+                    ),
+                    ig_user_id=self.settings.instagram_user_id,
+                    access_token=self.settings.instagram_discovery_token or self.settings.instagram_access_token,
+                    batch_size=self.settings.instagram_discovery_batch_size,
+                    max_age_hours=self.settings.max_item_age_hours or 8,
+                    openai_api_key=self.settings.openai_api_key,
+                    openai_base_url=self.settings.openai_base_url,
+                    timeout=self.settings.http_timeout_seconds,
+                    user_agent=self.settings.user_agent,
+                )
+            )
         if self.settings.enable_instagram:
             sources.append(
                 InstagramSource(

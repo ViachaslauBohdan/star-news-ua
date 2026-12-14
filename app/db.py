@@ -402,6 +402,9 @@ class Database:
                     default_enabled = 1 if enable_telegram_public_sources else 0
                 else:
                     default_enabled = 0
+            elif profile == "stars":
+                if source.get("group") == "stars_telegram":
+                    default_enabled = 1 if enable_telegram_public_sources else 0
             source_rows_pg.append(
                 (
                     source["name"],

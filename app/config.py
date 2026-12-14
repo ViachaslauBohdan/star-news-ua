@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     auto_publish: bool = False
     preview_mode: bool = False
     enable_instagram: bool = False
+    enable_instagram_discovery: bool = False
+    instagram_discovery_token: str = ""
+    instagram_discovery_batch_size: int = Field(default=8, ge=1, le=25)
     enable_telethon_sources: bool = False
     enable_telegram_public_sources: bool = False
     instagram_export_dir: Path = Path("data/social/instagram")

@@ -41,7 +41,10 @@ from app.utils.text import hashtagify, truncate
 
 log = structlog.get_logger()
 
-METADATA_MARKER_RE = re.compile(r"(?:^|\s)(?:image_url|imageUrl|source_image_url)\s*=\s*\S+", re.IGNORECASE)
+METADATA_MARKER_RE = re.compile(
+    r"(?:^|\s)(?:image_url|imageUrl|source_image_url|video_url|videoUrl)\s*=\s*\S+",
+    re.IGNORECASE,
+)
 
 # Lines the OpenAI path may emit; stripped in _sanitize_openai_post_text.
 OPENAI_META_LINE_PATTERNS = (
