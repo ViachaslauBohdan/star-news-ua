@@ -57,3 +57,31 @@ def test_formatter_strips_single_char_junk_body_lines() -> None:
     out = TelegramFormatter(content_scope="stars").format_post(item, rewrite)
     assert "\n\n%\n\n" not in out
     assert "Підете на концерт?" in out
+
+
+def test_formatter_strips_read_more_on_site_boilerplate() -> None:
+    item = NormalizedItem(
+        source_name="RBC Lite",
+        title="Чоловік FIЇNKA розповів про підготовку до Нацвідбору",
+        url="https://example.com/fiinka",
+        canonical_url="https://example.com/fiinka",
+        matched_entities=["FIЇNKA"],
+        category="scandal",
+        fingerprint="fp-readmore",
+        similarity_key="fiinka",
+    )
+    rewrite = RewriteResult(
+        hook="Чоловік FIЇNKA розповів про підготовку до Нацвідбору",
+        text=(
+            "<b>Чоловік FIЇNKA розповів про підготовку до Нацвідбору</b>\n\n"
+            "Подробиці читайте на сайті\n\n"
+            "<i>Чим закінчиться ця історія?</i>\n\n"
+            'Більше в джерелі: <a href="https://example.com/fiinka">RBC</a> · <b><a href="https://t.me/uastarsnews">UA Stars News</a></b>\n\n'
+            "#скандал #FIЇNKA"
+        ),
+        short_title="FIЇNKA",
+        hashtags=[],
+    )
+    out = TelegramFormatter(content_scope="stars").format_post(item, rewrite)
+    assert "Подробиці читайте на сайті" not in out
+    assert "Чим закінчиться ця історія?" in out

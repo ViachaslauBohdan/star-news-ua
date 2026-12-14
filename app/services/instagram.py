@@ -495,24 +495,33 @@ class InstagramMirror:
             self._load_token()
             raw_image = self._download(image_url)
             fmt = (self.settings.instagram_format or "carousel").strip().lower()
+            v_score = instagram_virality_score(item)
+            effective_fmt = ("reels" if v_score >= 80 else "carousel") if fmt == "auto" else fmt
             handles = matched_star_handles(item)
 
-            if fmt == "raw":
+            if effective_fmt == "raw":
                 jpeg = to_instagram_jpeg(raw_image)
                 public_url = self._host_media(item_id, jpeg, suffix="jpg")
                 media_id = self._publish_single(public_url, instagram_caption(telegram_text, item), handles=handles)
+                used_fmt = "raw"
             else:
                 spec, caption = self._build_viral_copy(item, telegram_text)
                 media_id = ""
-                if fmt == "reels":
-                    mp4 = render_reel_mp4(raw_image, spec)
-                    if mp4:
-                        video_url = self._host_media(item_id, mp4, suffix="mp4")
-                        media_id = self._publish_reel(video_url, caption)
-                if not media_id and fmt == "card":
+                used_fmt = effective_fmt
+                if effective_fmt == "reels":
+                    try:
+                        mp4 = render_reel_mp4(raw_image, spec)
+                        if mp4:
+                            video_url = self._host_media(item_id, mp4, suffix="mp4")
+                            media_id = self._publish_reel(video_url, caption)
+                    except Exception as reel_exc:
+                        log.warning("instagram_reel_fallback_to_carousel", item_id=item_id, error=str(reel_exc)[:250])
+                        media_id = ""
+                if not media_id and effective_fmt == "card":
                     card_jpeg = render_cover_card(raw_image, spec, total_slides=1)
                     public_url = self._host_media(item_id, card_jpeg, suffix="jpg")
                     media_id = self._publish_single(public_url, caption, handles=handles)
+                    used_fmt = "card"
                 if not media_id:
                     slides = render_carousel_slides(raw_image, spec)
                     urls = [
@@ -520,6 +529,7 @@ class InstagramMirror:
                         for idx, slide_bytes in enumerate(slides, start=1)
                     ]
                     media_id = self._publish_carousel(urls, caption, handles=handles)
+                    used_fmt = "carousel"
         except Exception as exc:
             log.warning("instagram_failed", item_id=item_id, error=str(exc)[:500])
             return None
@@ -528,8 +538,8 @@ class InstagramMirror:
             "instagram_published",
             item_id=item_id,
             media_id=media_id,
-            format=self.settings.instagram_format,
-            virality=instagram_virality_score(item),
+            format=used_fmt,
+            virality=v_score,
         )
         return media_id
 

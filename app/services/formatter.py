@@ -45,7 +45,9 @@ class TelegramFormatter:
         body = [
             b
             for b in blocks[1:]
-            if not _is_footer_block(b) and len(re.sub(r"<[^>]+>", "", b).strip(" %.,;:!-–—«»\"'")) >= 3
+            if not _is_footer_block(b)
+            and not _is_read_more_boilerplate(b)
+            and len(re.sub(r"<[^>]+>", "", b).strip(" %.,;:!-–—«»\"'")) >= 3
         ]
         if self.post_format == "standard":
             body = [body[0].splitlines()[0]] if body else []
@@ -82,6 +84,17 @@ class TelegramFormatter:
 def _is_hashtag_block(block: str) -> bool:
     lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
     return bool(lines) and all(line.startswith("#") for line in lines)
+
+
+_READ_MORE_RE = re.compile(
+    r"^(подробиці|деталі|більше|про\s+це)\s+(читайте|дізнайтеся|дивіться)\s+(на\s+сайті|у\s+матеріалі|тут|за\s+посиланням)\.?$",
+    re.IGNORECASE,
+)
+
+
+def _is_read_more_boilerplate(block: str) -> bool:
+    plain = html.unescape(re.sub(r"<[^>]+>", "", block or "")).strip()
+    return bool(_READ_MORE_RE.match(plain))
 
 
 def _is_footer_block(block: str) -> bool:

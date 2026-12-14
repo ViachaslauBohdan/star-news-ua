@@ -80,23 +80,43 @@ def _load_font(size: int, *, bold: bool = True) -> ImageFont.FreeTypeFont | Imag
         return ImageFont.load_default()
 
 
-def clean_card_headline(raw: str, max_words: int = 11) -> str:
-    """Clean truncated or noisy RSS titles into a crisp cover headline."""
+def clean_card_headline(raw: str, max_words: int = 14) -> str:
+    """Clean truncated or noisy RSS titles into a crisp, complete cover headline."""
     text = re.sub(r"<[^>]+>", "", raw or "").strip()
     text = re.sub(r"\s+", " ", text)
     # Remove trailing ellipsis or dangling half-clauses after ' – як відреагували...'
     text = re.sub(r"\s*[—–-]\s*(як\s+відреагували.*|що\s+відомо.*|фото|відео)\s*$", "", text, flags=re.IGNORECASE)
     text = text.rstrip(" .…,:;-–—")
-    # Strip trailing dangling prepositions/conjunctions left by truncated RSS titles ("...що таке", "...поставила несподіване")
+
+    dangling = {
+        "що", "як", "та", "і", "й", "або", "але", "про", "на", "у", "в", "з", "із", "зі", "до", "від", "за", "таке",
+        "чи", "хто", "де", "коли", "чому", "який", "яка", "яке", "які", "несподіване",
+    }
+    truncated_verbs = {
+        "розкрив", "розкрила", "розповів", "розповіла", "пояснив", "пояснила",
+        "зізнався", "зізналася", "заявив", "заявила", "показав", "показала",
+    }
+
     words = text.split()
-    dangling = {"що", "як", "та", "і", "й", "або", "але", "про", "на", "у", "в", "з", "із", "зі", "до", "від", "за", "таке"}
-    while len(words) > 4 and words[-1].casefold().strip("«»\"'") in dangling:
-        words.pop()
+    was_truncated = False
+
     if len(words) > max_words:
-        words = words[:max_words]
-        while len(words) > 4 and words[-1].casefold().strip("«»\"'") in dangling:
-            words.pop()
-    cleaned = " ".join(words).strip()
+        # Prefer keeping a complete clause before ':' or ' — ' rather than chopping mid-second-clause.
+        for sep in (": ", " — ", " – "):
+            if sep in text:
+                first_clause = text.split(sep, 1)[0].strip().rstrip(" .…,:;-–—")
+                clause_words = first_clause.split()
+                if 5 <= len(clause_words) <= max_words:
+                    words = clause_words
+                    break
+        else:
+            words = words[:max_words]
+            was_truncated = True
+
+    allowed_dangling = dangling | (truncated_verbs if was_truncated else set())
+    while len(words) > 4 and words[-1].casefold().strip("«»\"':;,.") in allowed_dangling:
+        words.pop()
+    cleaned = " ".join(words).strip().rstrip(" ,:;-–—")
     # Balance quotes if truncation cut inside a quote
     if cleaned.count("«") > cleaned.count("»"):
         cleaned += "»"
@@ -195,28 +215,104 @@ def _draw_brand_chip(overlay: ImageDraw.ImageDraw, label: str, y: int = 66) -> N
     overlay.text((x0 + 34, y + pad_y - bbox[1] + 2), label, font=font, fill=(*WHITE, 255))
 
 
+def _has_center_vertical_seam(img: Image.Image) -> bool:
+    """Detect 2-person side-by-side split collages common in Ukrainian tabloid thumbnails."""
+    w, h = img.size
+    if w / max(h, 1) < 1.25:
+        return False
+    small_w, small_h = 200, 120
+    thumb = img.convert("RGB").resize((small_w, small_h), Image.BILINEAR)
+    px = thumb.load()
+    y0, y1 = int(small_h * 0.12), int(small_h * 0.88)
+    rows = max(y1 - y0, 1)
+
+    def col_diff(x: int) -> float:
+        total = 0
+        for y in range(y0, y1):
+            r1, g1, b1 = px[x - 1, y]
+            r2, g2, b2 = px[x, y]
+            total += abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2)
+        return total / (rows * 3.0)
+
+    center_jump = max(col_diff(x) for x in range(97, 104))
+    neighbor_cols = [*range(72, 92), *range(109, 129)]
+    neighbor_avg = sum(col_diff(x) for x in neighbor_cols) / len(neighbor_cols)
+    return center_jump >= 22.0 and center_jump >= max(neighbor_avg * 2.1, neighbor_avg + 14.0)
+
+
+def _compose_cover_backdrop(base: Image.Image, *, total_slides: int) -> Image.Image:
+    """Fit portrait/square photos full-bleed, while preserving full width on wide 16:9 & split-collage photos."""
+    w, h = base.size
+    ratio = w / max(h, 1)
+    is_wide_or_split = ratio >= 1.52 or _has_center_vertical_seam(base)
+
+    if not is_wide_or_split:
+        fitted = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.24))
+        fitted = ImageEnhance.Contrast(fitted).enhance(1.06)
+        fitted = ImageEnhance.Color(fitted).enhance(1.05)
+        canvas = fitted.convert("RGBA")
+
+        alpha_col = Image.new("L", (1, CARD_H), 0)
+        px = alpha_col.load()
+        for y in range(CARD_H):
+            if y < 190:
+                px[0, y] = int(125 * (1 - y / 190) ** 1.4)
+            elif y > 500:
+                t = (y - 500) / (CARD_H - 500)
+                px[0, y] = min(248, int(252 * (t**1.35)))
+        grad_mask = alpha_col.resize((CARD_W, CARD_H), Image.BILINEAR)
+        dark_layer = Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 255))
+        canvas.paste(dark_layer, (0, 0), mask=grad_mask)
+        return canvas
+
+    # Wide 16:9 / 2-face split collage: preserve full horizontal width so both faces stay intact.
+    ambient = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.35))
+    ambient = ambient.filter(ImageFilter.GaussianBlur(radius=36))
+    canvas = Image.alpha_composite(
+        ambient.convert("RGBA"),
+        Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 212)),
+    )
+
+    hero_top = 114 if total_slides >= 2 else 98
+    hero_h = min(max(round(CARD_W * h / max(w, 1)), 540), 760)
+    hero = ImageOps.fit(base, (CARD_W, hero_h), method=Image.LANCZOS, centering=(0.5, 0.22))
+    hero = ImageEnhance.Contrast(hero).enhance(1.06)
+    hero = ImageEnhance.Color(hero).enhance(1.05)
+
+    # Smooth feather at top (28px) and bottom (170px) so hero blends into the ambient dark card.
+    mask_col = Image.new("L", (1, hero_h), 255)
+    mpx = mask_col.load()
+    top_fade = 28
+    bot_fade = 175
+    for y in range(hero_h):
+        if y < top_fade:
+            mpx[0, y] = int(255 * (y / top_fade) ** 0.8)
+        elif y > hero_h - bot_fade:
+            t = (hero_h - y) / bot_fade
+            mpx[0, y] = int(255 * (t**1.15))
+    hero_rgba = hero.convert("RGBA")
+    hero_rgba.putalpha(mask_col.resize((CARD_W, hero_h), Image.BILINEAR))
+    canvas.alpha_composite(hero_rgba, (0, hero_top))
+
+    # Ensure bottom headline region has deep contrast.
+    bot_col = Image.new("L", (1, CARD_H), 0)
+    bpx = bot_col.load()
+    fade_start = hero_top + hero_h - 150
+    for y in range(max(fade_start, 0), CARD_H):
+        t = (y - fade_start) / max(CARD_H - fade_start, 1)
+        bpx[0, y] = min(246, int(250 * (t**1.2)))
+    canvas.paste(
+        Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 255)),
+        (0, 0),
+        mask=bot_col.resize((CARD_W, CARD_H), Image.BILINEAR),
+    )
+    return canvas
+
+
 def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: int = 2) -> bytes:
-    """Render Slide 1: 1080x1350 full-bleed photo + dark gradient + badge + bold 2-tone headline."""
+    """Render Slide 1: 1080x1350 photo + dark gradient + badge + bold 2-tone headline."""
     base = _prepare_rgb_image(raw_image)
-    # Bias vertical crop slightly upward (0.24) so faces/heads stay framed cleanly.
-    fitted = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.24))
-    fitted = ImageEnhance.Contrast(fitted).enhance(1.06)
-    fitted = ImageEnhance.Color(fitted).enhance(1.05)
-
-    canvas = fitted.convert("RGBA")
-
-    # Smooth top + bottom cinematic dark gradient (built at 1xCARD_H and resized for speed).
-    alpha_col = Image.new("L", (1, CARD_H), 0)
-    px = alpha_col.load()
-    for y in range(CARD_H):
-        if y < 190:
-            px[0, y] = int(125 * (1 - y / 190) ** 1.4)
-        elif y > 500:
-            t = (y - 500) / (CARD_H - 500)
-            px[0, y] = min(248, int(252 * (t**1.35)))
-    grad_mask = alpha_col.resize((CARD_W, CARD_H), Image.BILINEAR)
-    dark_layer = Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 255))
-    canvas.paste(dark_layer, (0, 0), mask=grad_mask)
+    canvas = _compose_cover_backdrop(base, total_slides=total_slides)
 
     ui = Image.new("RGBA", (CARD_W, CARD_H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(ui)

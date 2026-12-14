@@ -268,3 +268,63 @@ def test_yesterday_posts_before_kyiv_midnight_do_not_block_today_daily_cap(tmp_p
     mirror = InstagramMirror(settings, db, session=session)
     assert mirror.blocked_reason() is None
     assert mirror.mirror(1, _item(), TG_TEXT, "https://img/fresh.jpg") == "M1"
+
+
+def test_split_collage_and_clause_aware_headline_keep_full_meaning_and_faces() -> None:
+    from PIL import ImageDraw
+    from app.services.instagram_cards import (
+        ViralCardSpec,
+        _has_center_vertical_seam,
+        clean_card_headline,
+        render_cover_card,
+    )
+
+    # 12-word TSN headline must keep 'деталі', not chop at word 11 ('Андрюшин розкрив')
+    full_12w = clean_card_headline(
+        "Вихопила пензель у візажиста і змусила його переробляти макіяж: Андрюшин розкрив деталі"
+    )
+    assert full_12w.endswith("Андрюшин розкрив деталі")
+
+    # Over-14-word headline with ':' keeps complete first clause instead of chopping mid-second-clause
+    long_with_colon = clean_card_headline(
+        "Оля Полякова публічно відповіла на звинувачення візажиста після гучного скандалу: всі подробиці конфлікту зірок за лаштунками шоу"
+    )
+    assert long_with_colon == "Оля Полякова публічно відповіла на звинувачення візажиста після гучного скандалу"
+
+    # Synthetic 1200x675 2-up split collage (blue left half, warm light right half)
+    collage = Image.new("RGB", (1200, 675), (48, 122, 168))
+    draw = ImageDraw.Draw(collage)
+    draw.rectangle((600, 0, 1200, 675), fill=(232, 224, 215))
+    assert _has_center_vertical_seam(collage) is True
+
+    buf = io.BytesIO()
+    collage.save(buf, "JPEG")
+    out_bytes = render_cover_card(
+        buf.getvalue(),
+        ViralCardSpec(headline=full_12w, body="Деталі конфлікту.", question="Хто правий?", category="scandal"),
+        total_slides=2,
+    )
+    rendered = Image.open(io.BytesIO(out_bytes))
+    assert rendered.size == (1080, 1350)
+
+
+def test_auto_format_uses_reels_for_high_virality_and_falls_back_to_carousel(tmp_path: Path, monkeypatch) -> None:
+    from app.models import ItemStatus
+    from app.services import instagram as ig_mod
+
+    db = Database(tmp_path / "app.db")
+    db.migrate()
+    high_viral = _item().model_copy(update={
+        "title": '«Це ганьба»: Макс Барських публічно відповів глядачці після затримки шоу',
+        "category": "scandal",
+        "matched_entities": ["Max Barskih", "Artem Pivovarov"],
+        "primary_entity": "Max Barskih",
+    })
+    item_id = db.insert_discovered_item(high_viral, status=ItemStatus.READY)
+
+    # Simulate rendered MP4 bytes so auto mode chooses Reels (virality >= 80)
+    monkeypatch.setattr(ig_mod, "render_reel_mp4", lambda raw, spec: b"0" * 20_000)
+    session = FakeSession()
+    mirror = InstagramMirror(_settings(instagram_format="auto", instagram_min_interval_minutes=0), db, session=session)
+    assert mirror.mirror(item_id, high_viral, TG_TEXT, "https://img/scandal.jpg") == "M1"
+    assert any(m == "PUT" and u.endswith("-mp4") for m, u in session.calls)
