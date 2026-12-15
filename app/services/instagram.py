@@ -387,7 +387,8 @@ class InstagramMirror:
         handles = matched_star_handles(item)
         mention_line = " ".join(f"@{h}" for h in handles)
 
-        if not (self.settings.instagram_ai_copy and self.settings.openai_api_key):
+        llm_api_key, llm_base_url, llm_model = self.settings.resolve_llm_config()
+        if not (self.settings.instagram_ai_copy and llm_api_key):
             base_caption = instagram_caption(telegram_text, item)
             if mention_line and mention_line not in base_caption:
                 parts = base_caption.split("\n\n")
@@ -398,13 +399,13 @@ class InstagramMirror:
         try:
             from openai import OpenAI
 
-            kwargs: dict[str, Any] = {"api_key": self.settings.openai_api_key}
-            if (self.settings.openai_base_url or "").strip():
-                kwargs["base_url"] = self.settings.openai_base_url.strip()
+            kwargs: dict[str, Any] = {"api_key": llm_api_key}
+            if llm_base_url:
+                kwargs["base_url"] = llm_base_url
             client = OpenAI(**kwargs)
             stars_str = ", ".join(ENTITY_UK_LABELS.get(e, e) for e in (item.matched_entities or [])) or fallback_spec.entity_label
             resp = client.chat.completions.create(
-                model=self.settings.openai_model or "gpt-4o-mini",
+                model=llm_model or "gpt-4o-mini",
                 temperature=0.6,
                 response_format={"type": "json_object"},
                 messages=[

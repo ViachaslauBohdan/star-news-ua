@@ -44,6 +44,8 @@ jobs:
       STARS_ENTITY_COOLDOWN_MINUTES: "180"
       GITHUB_TOKEN: ${{ github.token }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      AISTUDIO_API_KEY: ${{ secrets.AISTUDIO_API_KEY }}
+      AISTUDIO_MODEL: ${{ vars.AISTUDIO_MODEL || 'gemini-2.5-flash' }}
       OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
       ENABLE_OPENAI: ${{ vars.ENABLE_OPENAI || 'true' }}
@@ -102,6 +104,8 @@ jobs:
       TELEGRAM_CHANNEL_ID: "@topnewsuaUKR"
       DATABASE_URL: ${{ secrets.SUPABASE_NEWS_DATABASE_URL }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      AISTUDIO_API_KEY: ${{ secrets.AISTUDIO_API_KEY }}
+      AISTUDIO_MODEL: ${{ vars.AISTUDIO_MODEL || 'gemini-2.5-flash' }}
       OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
       ENABLE_OPENAI: ${{ vars.ENABLE_OPENAI || 'false' }}

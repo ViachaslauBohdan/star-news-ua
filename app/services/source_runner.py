@@ -127,13 +127,14 @@ class SourceRunner:
         self.db = db
         self.extractor = Extractor()
         self.dedup = DedupService(db, fuzzy_threshold=settings.fuzzy_dup_threshold, use_similarity_cache=True)
+        llm_api_key, llm_base_url, llm_model = settings.resolve_llm_config()
         self.rewriter = RewriteService(
             language=settings.app_language,
             enable_openai=settings.enable_openai,
-            api_key=settings.openai_api_key,
-            model=settings.openai_model,
+            api_key=llm_api_key,
+            model=llm_model,
             content_scope=settings.content_scope,
-            base_url=settings.openai_base_url,
+            base_url=llm_base_url,
         )
         self.publisher = Publisher(settings, db)
         self.monetization = self.publisher.monetization

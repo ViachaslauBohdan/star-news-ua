@@ -17,7 +17,8 @@ import structlog
 from PIL import Image, ImageDraw
 
 from app.services.instagram_cards import (
-    ACCENT_LIME,
+    ACCENT_BLUE,
+    ACCENT_GOLD,
     CATEGORY_BADGES,
     DARK_BG,
     MUTED_WHITE,
@@ -25,7 +26,9 @@ from app.services.instagram_cards import (
     REEL_W,
     WHITE,
     ViralCardSpec,
+    _draw_brand_chip,
     _load_font,
+    _strip_pillow_emojis,
     _wrap_lines,
     clean_card_headline,
 )
@@ -290,31 +293,16 @@ def _render_reel_overlay_png(spec: ViralCardSpec, quote: str = "") -> bytes:
     ui = Image.new("RGBA", (REEL_W, REEL_H), (0, 0, 0, 0))
     udraw = ImageDraw.Draw(ui)
 
-    # Top brand pill
-    brand_font = _load_font(25, bold=True)
-    brand_label = f"{spec.brand_label} · ВІДЕО"
-    bb = udraw.textbbox((0, 0), brand_label, font=brand_font)
-    chip_w = (bb[2] - bb[0]) + 64
-    chip_h = (bb[3] - bb[1]) + 26
-    x0, y0 = 64, 96
-    udraw.rounded_rectangle(
-        (x0, y0, x0 + chip_w, y0 + chip_h),
-        radius=chip_h // 2,
-        fill=(11, 13, 19, 190),
-        outline=(255, 255, 255, 65),
-        width=1,
-    )
-    cy = y0 + chip_h // 2
-    udraw.ellipse((x0 + 20 - 5, cy - 5, x0 + 20 + 5, cy + 5), fill=(*ACCENT_LIME, 255))
-    udraw.text((x0 + 36, y0 + 13 - bb[1]), brand_label, font=brand_font, fill=(*WHITE, 255))
+    # Top brand pill with Ukrainian flag & sparkles matching Telegram channel branding
+    _draw_brand_chip(udraw, spec.brand_label, y=96, subtitle="ІНСАЙДИ & ВІДЕО", canvas_width=REEL_W)
 
     # Bottom headline + optional spoken quote subtitle
     max_w = REEL_W - 128
-    headline = clean_card_headline(spec.headline, max_words=13)
+    headline = clean_card_headline(_strip_pillow_emojis(spec.headline), max_words=13, entity_label=spec.entity_label)
     head_font = _load_font(50, bold=True)
     head_lines = _wrap_lines(udraw, headline, head_font, max_w)[:4]
 
-    quote_clean = re.sub(r"\s+", " ", (quote or "").strip()).strip("«»\"'")
+    quote_clean = _strip_pillow_emojis(re.sub(r"\s+", " ", (quote or "").strip()).strip("«»\"'"))
     quote_font = _load_font(32, bold=False)
     quote_lines = _wrap_lines(udraw, f"«{quote_clean}»", quote_font, max_w - 48)[:3] if quote_clean else []
 
@@ -325,8 +313,8 @@ def _render_reel_overlay_png(spec: ViralCardSpec, quote: str = "") -> bytes:
         udraw.rounded_rectangle(
             (64, q_top, REEL_W - 64, q_top + q_box_h),
             radius=22,
-            fill=(255, 255, 255, 24),
-            outline=(*ACCENT_LIME, 190),
+            fill=(8, 22, 54, 185),
+            outline=(*ACCENT_GOLD, 200),
             width=2,
         )
         qy = q_top + 18
@@ -337,7 +325,7 @@ def _render_reel_overlay_png(spec: ViralCardSpec, quote: str = "") -> bytes:
 
     line_step = 62
     text_top = bottom_cursor - len(head_lines) * line_step
-    badge_text, badge_bg, badge_fg = CATEGORY_BADGES.get(spec.category, ("ІНСАЙД", ACCENT_LIME, DARK_BG))
+    badge_text, badge_bg, badge_fg = CATEGORY_BADGES.get(spec.category, ("ЕКСКЛЮЗИВ", ACCENT_GOLD, DARK_BG))
     badge_font = _load_font(24, bold=True)
     bbb = udraw.textbbox((0, 0), badge_text, font=badge_font)
     bw, bh = bbb[2] - bbb[0], bbb[3] - bbb[1]
@@ -355,8 +343,8 @@ def _render_reel_overlay_png(spec: ViralCardSpec, quote: str = "") -> bytes:
             udraw.rounded_rectangle(
                 (ex, by, ex + ew + 36, by + pill_h),
                 radius=pill_h // 2,
-                fill=(255, 255, 255, 38),
-                outline=(255, 255, 255, 75),
+                fill=(14, 62, 168, 185),
+                outline=(*ACCENT_GOLD, 150),
                 width=1,
             )
             udraw.text((ex + 18, by + 11 - eb[1]), ent, font=badge_font, fill=(*WHITE, 255))
@@ -364,8 +352,8 @@ def _render_reel_overlay_png(spec: ViralCardSpec, quote: str = "") -> bytes:
     hi_idx = len(head_lines) - 1 if len(head_lines) >= 2 else 0
     for idx, line in enumerate(head_lines):
         y = text_top + idx * line_step
-        color = ACCENT_LIME if idx == hi_idx else WHITE
-        udraw.text((64, y + 3), line, font=head_font, fill=(0, 0, 0, 165))
+        color = ACCENT_GOLD if idx == hi_idx else WHITE
+        udraw.text((64, y + 3), line, font=head_font, fill=(2, 6, 18, 175))
         udraw.text((64, y), line, font=head_font, fill=(*color, 255))
 
     out = Image.alpha_composite(overlay, ui)

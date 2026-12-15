@@ -240,3 +240,30 @@ def test_video_item_clips_into_branded_reel_in_auto_mode(tmp_path: Path, monkeyp
     mirror = InstagramMirror(settings, db, session=sess)
     assert mirror.mirror(item_id, video_only_item, "<b>Надя Дорофєєва</b>\n\n#скандал", image_url=None) == "REEL_M1"
     assert len(sess.uploads) == 1 and sess.uploads[0].endswith("-mp4")
+
+
+def test_aistudio_api_key_resolution():
+    from app.config import AISTUDIO_OPENAI_BASE_URL, Settings
+
+    s_gemini = Settings(openai_api_key="", aistudio_api_key="AIza_test_key", openai_base_url="")
+    key, base_url, model = s_gemini.resolve_llm_config()
+    assert key == "AIza_test_key"
+    assert base_url == AISTUDIO_OPENAI_BASE_URL
+    assert model == "gemini-2.5-flash"
+
+    s_openai = Settings(openai_api_key="sk-test", aistudio_api_key="AIza_test_key", openai_base_url="")
+    key2, base_url2, model2 = s_openai.resolve_llm_config()
+    assert key2 == "sk-test"
+    assert base_url2 == ""
+    assert model2 == "gpt-4o-mini"
+
+    s_forced = Settings(
+        openai_api_key="sk-test",
+        aistudio_api_key="AIza_test_key",
+        llm_provider="aistudio",
+        openai_base_url="",
+    )
+    key3, base_url3, model3 = s_forced.resolve_llm_config()
+    assert key3 == "AIza_test_key"
+    assert base_url3 == AISTUDIO_OPENAI_BASE_URL
+    assert model3 == "gemini-2.5-flash"

@@ -5,12 +5,18 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+AISTUDIO_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+
 class Settings(BaseSettings):
     app_profile: str = "stars"
     telegram_bot_token: str = ""
     telegram_channel_id: str = ""
     telegram_admin_chat_id: str = ""
     openai_api_key: str = ""
+    aistudio_api_key: str = ""
+    aistudio_model: str = "gemini-2.5-flash"
+    llm_provider: str = "auto"
 
     app_language: str = "uk"
     content_scope: str = "stars"
@@ -80,6 +86,21 @@ class Settings(BaseSettings):
     openai_base_url: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    def resolve_llm_config(self) -> tuple[str, str, str]:
+        """Return (api_key, base_url, model) supporting OpenAI or Google AI Studio (Gemini)."""
+        provider = (self.llm_provider or "auto").strip().lower()
+        openai_key = (self.openai_api_key or "").strip()
+        aistudio_key = (self.aistudio_api_key or "").strip()
+        custom_base = (self.openai_base_url or "").strip()
+
+        if provider == "aistudio" and aistudio_key:
+            return aistudio_key, custom_base or AISTUDIO_OPENAI_BASE_URL, (self.aistudio_model or "gemini-2.5-flash").strip()
+        if openai_key and provider != "aistudio":
+            return openai_key, custom_base, (self.openai_model or "gpt-4o-mini").strip()
+        if aistudio_key:
+            return aistudio_key, custom_base or AISTUDIO_OPENAI_BASE_URL, (self.aistudio_model or "gemini-2.5-flash").strip()
+        return "", custom_base, (self.openai_model or "gpt-4o-mini").strip()
 
 
 def get_settings(env_file: str | Path | None = None) -> Settings:

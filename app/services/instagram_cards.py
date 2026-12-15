@@ -18,24 +18,26 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 CARD_W, CARD_H = 1080, 1350
 REEL_W, REEL_H = 1080, 1920
 
-ACCENT_LIME = (221, 248, 79)      # #DDF84F
-ACCENT_RED = (255, 46, 84)        # #FF2E54
-ACCENT_PINK = (255, 71, 133)      # #FF4785
+ACCENT_GOLD = (255, 208, 0)       # #FFD000 — warm Ukrainian flag gold
+ACCENT_BLUE = (18, 96, 246)       # #1260F6 — vibrant royal Ukrainian blue
+ACCENT_LIME = ACCENT_GOLD         # backwards-compat alias for video_clipper imports
+ACCENT_RED = (235, 38, 74)        # #EB264A — urgent scandal crimson
+ACCENT_PINK = (242, 68, 132)      # #F24484 — relationships rose
 WHITE = (255, 255, 255)
-MUTED_WHITE = (212, 217, 226)
-DARK_BG = (11, 13, 19)
+MUTED_WHITE = (210, 220, 238)
+DARK_BG = (6, 14, 34)             # #060E22 — deep midnight royal sapphire
 
 CATEGORY_BADGES: dict[str, tuple[str, tuple[int, int, int], tuple[int, int, int]]] = {
     "scandal": ("СКАНДАЛ", ACCENT_RED, WHITE),
     "emergency": ("ТЕРМІНОВО", ACCENT_RED, WHITE),
     "relationships": ("СТОСУНКИ", ACCENT_PINK, WHITE),
-    "money": ("ГРОШІ", ACCENT_LIME, DARK_BG),
-    "concerts": ("ШОУ-БІЗ", ACCENT_LIME, DARK_BG),
-    "releases": ("ПРЕМ'ЄРА", ACCENT_LIME, DARK_BG),
-    "social": ("ВІРУСНЕ", ACCENT_LIME, DARK_BG),
-    "tv": ("ТЕЛЕШОУ", ACCENT_LIME, DARK_BG),
-    "interviews": ("ІНТЕРВ'Ю", ACCENT_LIME, DARK_BG),
-    "lifestyle": ("ЗІРКИ", ACCENT_LIME, DARK_BG),
+    "money": ("ГРОШІ", ACCENT_GOLD, DARK_BG),
+    "concerts": ("ШОУ-БІЗ", ACCENT_BLUE, WHITE),
+    "releases": ("ПРЕМ'ЄРА", ACCENT_GOLD, DARK_BG),
+    "social": ("ЕКСКЛЮЗИВ", ACCENT_GOLD, DARK_BG),
+    "tv": ("ТЕЛЕШОУ", ACCENT_BLUE, WHITE),
+    "interviews": ("ІНСАЙД", ACCENT_GOLD, DARK_BG),
+    "lifestyle": ("ЗІРКИ UA", ACCENT_GOLD, DARK_BG),
 }
 
 BOLD_FONT_CANDIDATES = (
@@ -337,33 +339,64 @@ def _draw_progress_bars(overlay: ImageDraw.ImageDraw, active_index: int, total: 
     gap = 14
     avail_w = CARD_W - margin_x * 2 - gap * (total - 1)
     bar_w = avail_w // total
-    y = 36
+    y = 34
     for i in range(total):
         x0 = margin_x + i * (bar_w + gap)
-        color = (*ACCENT_LIME, 245) if i == active_index else (255, 255, 255, 78)
+        color = (*ACCENT_GOLD, 248) if i == active_index else (140, 175, 245, 82)
         overlay.rounded_rectangle((x0, y, x0 + bar_w, y + 7), radius=4, fill=color)
 
 
-def _draw_brand_chip(overlay: ImageDraw.ImageDraw, label: str, y: int = 62) -> None:
-    font = _load_font(22, bold=True)
-    bbox = overlay.textbbox((0, 0), label, font=font)
+def _draw_ua_flag_icon(overlay: ImageDraw.ImageDraw, x: int, y: int, w: int = 24, h: int = 16) -> None:
+    """Crisp vector Ukrainian flag [royal blue / warm gold] so it never depends on emoji fonts."""
+    half = h // 2
+    overlay.rounded_rectangle((x, y, x + w, y + h), radius=3, fill=(*ACCENT_GOLD, 255))
+    overlay.rectangle((x, y, x + w, y + half), fill=(*ACCENT_BLUE, 255))
+    overlay.rounded_rectangle((x, y, x + w, y + h), radius=3, outline=(255, 255, 255, 70), width=1)
+
+
+def _draw_top_atmosphere(overlay: ImageDraw.ImageDraw, width: int) -> None:
+    """Subtle royal-blue glow + tiny starry sparkles echoing the Telegram channel avatar."""
+    sparkles = (
+        (width - 96, 68, 3, (*ACCENT_GOLD, 195)),
+        (width - 142, 54, 2, (165, 200, 255, 170)),
+        (width - 68, 86, 2, (255, 255, 255, 155)),
+        (width - 188, 78, 2, (*ACCENT_GOLD, 145)),
+    )
+    for sx, sy, sr, col in sparkles:
+        overlay.line((sx - sr * 2, sy, sx + sr * 2, sy), fill=col, width=1)
+        overlay.line((sx, sy - sr * 2, sx, sy + sr * 2), fill=col, width=1)
+        overlay.ellipse((sx - sr, sy - sr, sx + sr, sy + sr), fill=col)
+
+
+def _draw_brand_chip(
+    overlay: ImageDraw.ImageDraw,
+    label: str,
+    y: int = 58,
+    *,
+    subtitle: str = "ІНСАЙДИ & ЕКСКЛЮЗИВ",
+    canvas_width: int = CARD_W,
+) -> None:
+    _draw_top_atmosphere(overlay, canvas_width)
+    full_label = f"{label}  |  {subtitle}" if subtitle and "|" not in label and "·" not in label else label
+    font = _load_font(21, bold=True)
+    bbox = overlay.textbbox((0, 0), full_label, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
     pad_x, pad_y = 18, 10
-    chip_w = tw + pad_x * 2 + 18
-    chip_h = th + pad_y * 2 + 4
+    flag_w, flag_h = 24, 16
+    chip_w = tw + pad_x * 2 + flag_w + 14
+    chip_h = max(th + pad_y * 2 + 4, 42)
     x0 = 64
     overlay.rounded_rectangle(
         (x0, y, x0 + chip_w, y + chip_h),
         radius=chip_h // 2,
-        fill=(11, 13, 19, 185),
-        outline=(255, 255, 255, 58),
+        fill=(8, 22, 54, 212),
+        outline=(*ACCENT_GOLD, 130),
         width=1,
     )
-    dot_r = 5
-    cy = y + chip_h // 2
-    overlay.ellipse((x0 + 17 - dot_r, cy - dot_r, x0 + 17 + dot_r, cy + dot_r), fill=(*ACCENT_LIME, 255))
-    overlay.text((x0 + 32, y + pad_y - bbox[1] + 2), label, font=font, fill=(*WHITE, 255))
+    fy = y + (chip_h - flag_h) // 2
+    _draw_ua_flag_icon(overlay, x0 + 16, fy, w=flag_w, h=flag_h)
+    overlay.text((x0 + 16 + flag_w + 12, y + (chip_h - th) // 2 - bbox[1]), full_label, font=font, fill=(*WHITE, 255))
 
 
 def _has_center_vertical_seam(img: Image.Image) -> bool:
@@ -420,12 +453,22 @@ def _place_uncropped_top_photo(
     ratio = w / max(h, 1)
     avail_h = max(max_hero_bottom - hero_top, 460)
 
-    # Ambient blurred dark canvas behind everything (no dead black borders).
+    # Ambient blurred royal-sapphire dark canvas behind everything (echoing Telegram channel branding).
     ambient = ImageOps.fit(base, (CARD_W, CARD_H), method=Image.LANCZOS, centering=(0.5, 0.3))
     ambient = ambient.filter(ImageFilter.GaussianBlur(radius=38))
     canvas = Image.alpha_composite(
         ambient.convert("RGBA"),
-        Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 218)),
+        Image.new("RGBA", (CARD_W, CARD_H), (*DARK_BG, 214)),
+    )
+    # Subtle royal-blue top header glow (0..135px) matching the blue silk in the Telegram avatar
+    top_glow = Image.new("L", (1, CARD_H), 0)
+    gpx = top_glow.load()
+    for y in range(min(145, CARD_H)):
+        gpx[0, y] = int(95 * (1 - y / 145.0) ** 1.3)
+    canvas.paste(
+        Image.new("RGBA", (CARD_W, CARD_H), (*ACCENT_BLUE, 255)),
+        (0, 0),
+        mask=top_glow.resize((CARD_W, CARD_H), Image.BILINEAR),
     )
 
     enhanced = ImageEnhance.Contrast(base).enhance(1.05)
@@ -559,8 +602,8 @@ def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: in
             draw.rounded_rectangle(
                 (ex, by, ex + ew + 34, by + pill_h),
                 radius=pill_h // 2,
-                fill=(255, 255, 255, 36),
-                outline=(255, 255, 255, 72),
+                fill=(14, 62, 168, 185),
+                outline=(*ACCENT_GOLD, 150),
                 width=1,
             )
             draw.text((ex + 17, by + 10 - eb[1]), ent_text, font=badge_font, fill=(*WHITE, 255))
@@ -568,17 +611,18 @@ def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: in
     highlight_idx = len(lines) - 1 if len(lines) >= 2 else 0
     for idx, line in enumerate(lines):
         y = text_top + idx * line_step
-        color = ACCENT_LIME if idx == highlight_idx else WHITE
-        draw.text((64, y + 3), line, font=chosen_font, fill=(0, 0, 0, 155))
+        color = ACCENT_GOLD if idx == highlight_idx else WHITE
+        draw.text((64, y + 3), line, font=chosen_font, fill=(2, 6, 18, 175))
         draw.text((64, y), line, font=chosen_font, fill=(*color, 255))
 
     if total_slides >= 2:
         cta_font = _load_font(27, bold=False)
         cta_y = CARD_H - 92
-        draw.text((64, cta_y), "Гортай фото та деталі →", font=cta_font, fill=(*MUTED_WHITE, 235))
+        draw.text((64, cta_y), "Гортай фото та деталі →", font=cta_font, fill=(*MUTED_WHITE, 238))
         btn_r = 32
         cx, cy = CARD_W - 64 - btn_r, cta_y + 14
-        draw.ellipse((cx - btn_r, cy - btn_r, cx + btn_r, cy + btn_r), fill=(*ACCENT_LIME, 255))
+        draw.ellipse((cx - btn_r - 3, cy - btn_r - 3, cx + btn_r + 3, cy + btn_r + 3), fill=(*ACCENT_BLUE, 180))
+        draw.ellipse((cx - btn_r, cy - btn_r, cx + btn_r, cy + btn_r), fill=(*ACCENT_GOLD, 255))
         draw.line((cx - 12, cy, cx + 11, cy), fill=(*DARK_BG, 255), width=4)
         draw.line((cx + 3, cy - 9, cx + 12, cy), fill=(*DARK_BG, 255), width=4)
         draw.line((cx + 3, cy + 9, cx + 12, cy), fill=(*DARK_BG, 255), width=4)
@@ -630,12 +674,14 @@ def render_details_card(
     draw = ImageDraw.Draw(ui)
 
     _draw_progress_bars(draw, active_index=slide_index, total=total_slides)
-    chip_title = f"{spec.brand_label} · ПОДРОБИЦІ" if slide_index == 1 else f"{spec.brand_label} · ФОТО"
-    _draw_brand_chip(draw, chip_title, y=60)
+    sub = "ПОДРОБИЦІ & ЕКСКЛЮЗИВ" if slide_index == 1 else "ФОТО & ДЕТАЛІ"
+    _draw_brand_chip(draw, spec.brand_label, y=58, subtitle=sub)
 
-    # Vertical lime accent bar next to the story paragraph
+    # Dual Ukrainian Blue + Gold vertical accent bar next to the story paragraph
     bar_h = max(body_block_h - 8, 36)
-    draw.rounded_rectangle((64, text_start_y + 4, 72, text_start_y + 4 + bar_h), radius=4, fill=(*ACCENT_LIME, 255))
+    bar_mid = text_start_y + 4 + bar_h // 2
+    draw.rounded_rectangle((64, text_start_y + 4, 73, text_start_y + 4 + bar_h), radius=4, fill=(*ACCENT_GOLD, 255))
+    draw.rounded_rectangle((64, text_start_y + 4, 73, bar_mid), radius=4, fill=(*ACCENT_BLUE, 255))
 
     cy = text_start_y
     for line in body_lines:
@@ -644,14 +690,14 @@ def render_details_card(
 
     if q_lines:
         cy += 22
-        draw.text((64, cy), "ОБГОВОРЕННЯ В КОМЕНТАРЯХ:", font=q_label_font, fill=(*ACCENT_LIME, 235))
+        draw.text((64, cy), "ОБГОВОРЕННЯ В КОМЕНТАРЯХ:", font=q_label_font, fill=(*ACCENT_GOLD, 245))
         cy += 32
         for line in q_lines:
             draw.text((64, cy), line, font=q_font, fill=(*WHITE, 255))
             cy += 42
 
-    footer = "Більше інсайдів і фото — у Telegram «Зірки UA» (лінк у профілі)"
-    draw.text((64, CARD_H - 60), footer, font=footer_font, fill=(*MUTED_WHITE, 185))
+    footer = "Більше ексклюзивів — у Telegram «Зірки UA | Україна» (лінк у профілі)"
+    draw.text((64, CARD_H - 60), footer, font=footer_font, fill=(*MUTED_WHITE, 195))
 
     out_img = Image.alpha_composite(canvas, ui).convert("RGB")
     buf = io.BytesIO()
