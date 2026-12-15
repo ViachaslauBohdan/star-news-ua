@@ -1,0 +1,118 @@
+name: Manual Instagram Post (UA Stars)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_url:
+        description: "Public HTTPS JPEG URL (4:5 to 1.91:1)"
+        required: true
+        type: string
+      caption:
+        description: "Instagram caption text (max 2200 chars)"
+        required: true
+        type: string
+      tag_username:
+        description: "Optional Instagram handle to tag on photo (without @)"
+        required: false
+        default: ""
+        type: string
+      expected_username:
+        description: "Optional safety check: abort if account username does not match"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-ig:
+    name: Publish manual post to UA Stars Instagram
+    runs-on: ubuntu-latest
+    environment: "ua stars"
+    timeout-minutes: 5
+    env:
+      INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_STARS_USER_ID }}
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_STARS_ACCESS_TOKEN }}
+      IMAGE_URL: ${{ inputs.image_url }}
+      CAPTION: ${{ inputs.caption }}
+      TAG_USERNAME: ${{ inputs.tag_username }}
+      EXPECTED_USERNAME: ${{ inputs.expected_username }}
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install requests
+        run: python -m pip install -q requests
+
+      - name: Verify account and publish to Instagram
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import requests
+
+          token = (os.environ.get("INSTAGRAM_ACCESS_TOKEN") or "").strip()
+          user_id = (os.environ.get("INSTAGRAM_USER_ID") or "").strip()
+          image_url = (os.environ.get("IMAGE_URL") or "").strip()
+          caption = (os.environ.get("CAPTION") or "").strip()[:2200]
+          tag_username = (os.environ.get("TAG_USERNAME") or "").strip().lstrip("@")
+          expected = (os.environ.get("EXPECTED_USERNAME") or "").strip().lstrip("@").lower()
+
+          if not token or not user_id:
+              sys.exit("Missing INSTAGRAM_STARS_ACCESS_TOKEN or INSTAGRAM_STARS_USER_ID")
+
+          base = "https://graph.facebook.com/v21.0" if token.startswith("EAA") else "https://graph.instagram.com/v21.0"
+
+          # 1. Verify exact target Instagram account
+          me = requests.get(f"{base}/{user_id}", params={"fields": "username,followers_count", "access_token": token}, timeout=20)
+          me_data = me.json()
+          if not me.ok:
+              sys.exit(f"Account check failed ({me.status_code}): {me_data}")
+          username = str(me_data.get("username") or "")
+          print(f"Verified target Instagram account: @{username} (id={user_id})")
+          if expected and username.lower() != expected:
+              sys.exit(f"ABORT: target account is @{username}, expected @{expected}")
+
+          # 2. Create single-photo container
+          payload = {"image_url": image_url, "caption": caption, "access_token": token}
+          if tag_username:
+              payload["user_tags"] = json.dumps([{"username": tag_username, "x": 0.5, "y": 0.5}])
+
+          cr = requests.post(f"{base}/{user_id}/media", data=payload, timeout=30)
+          cr_data = cr.json()
+          if not cr.ok or "id" not in cr_data:
+              # Retry once without user_tags in case tag is restricted
+              if tag_username:
+                  payload.pop("user_tags", None)
+                  cr = requests.post(f"{base}/{user_id}/media", data=payload, timeout=30)
+                  cr_data = cr.json()
+              if not cr.ok or "id" not in cr_data:
+                  sys.exit(f"Container creation failed ({cr.status_code}): {cr_data}")
+          creation_id = cr_data["id"]
+
+          # 3. Wait for container processing
+          for _ in range(20):
+              st = requests.get(f"{base}/{creation_id}", params={"fields": "status_code,status", "access_token": token}, timeout=20).json()
+              code = st.get("status_code")
+              if code in ("FINISHED", None):
+                  break
+              if code == "ERROR":
+                  sys.exit(f"Container error: {st}")
+              time.sleep(2)
+
+          # 4. Publish
+          pub = requests.post(f"{base}/{user_id}/media_publish", data={"creation_id": creation_id, "access_token": token}, timeout=30)
+          pub_data = pub.json()
+          if not pub.ok or "id" not in pub_data:
+              sys.exit(f"Publish failed ({pub.status_code}): {pub_data}")
+          media_id = pub_data["id"]
+
+          # 5. Fetch permalink
+          perm = requests.get(f"{base}/{media_id}", params={"fields": "id,permalink", "access_token": token}, timeout=20).json()
+          print(json.dumps({"ok": True, "username": username, "media_id": media_id, "permalink": perm.get("permalink", "")}, ensure_ascii=False))
+          PY
