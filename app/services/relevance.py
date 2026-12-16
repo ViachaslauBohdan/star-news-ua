@@ -144,6 +144,57 @@ _TICKET_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 
+RADIO_SOURCE_TOKENS = (
+    "hit fm",
+    "хіт fm",
+    "lux fm",
+    "люкс фм",
+    "radio promin",
+    "радіо промінь",
+    "kiss fm",
+    "radio roks",
+    "наше радіо",
+    "nrj",
+)
+
+LIVE_PERFORMANCE_TOKENS = (
+    "виступ",
+    "виступив",
+    "виступила",
+    "заспівав",
+    "заспівала",
+    "наживо",
+    "live",
+    "акустик",
+    "акустичн",
+    "у студії",
+    "в студії",
+    "в ефірі",
+    "у прямому ефірі",
+    "хеппі ранок",
+    "ранкове шоу",
+    "міні-концерт",
+    "мініконцерт",
+    "хітове відео",
+    "хіт fm",
+    "hit fm",
+    "люкс фм",
+    "lux fm",
+    "радіо промінь",
+)
+
+
+def is_radio_or_live_performance(source_name: str | None, title: str | None, snippet: str | None = None) -> bool:
+    """Detect radio studio appearances, morning shows, and live/acoustic star performances."""
+    src = (source_name or "").casefold()
+    text = f"{title or ''} {snippet or ''}".casefold()
+    from_radio_live = any(tok in src for tok in RADIO_SOURCE_TOKENS) and (
+        "youtube live" in src or "telegram" in src or any(tok in text for tok in LIVE_PERFORMANCE_TOKENS)
+    )
+    if from_radio_live:
+        return True
+    return any(tok in text for tok in LIVE_PERFORMANCE_TOKENS)
+
 _RU_EXCLUSIVE_RE = re.compile(r"[ыэъёЫЭЪЁ]")
 _UK_EXCLUSIVE_RE = re.compile(r"[іїєґІЇЄҐ]")
 _CYRILLIC_WORD_RE = re.compile(r"[А-Яа-яІіЇїЄєҐґЫыЭэЪъЁё]{2,}")
@@ -269,6 +320,16 @@ class RelevanceEngine:
         if matched and any(e.priority == "P1" for e in self.tracked_entities if e.name in matched):
             score = min(score + 5, 100)
             reasons.append("whitelist:p1")
+        if (
+            self.content_scope == "stars"
+            and matched
+            and item.metadata.get("source_kind") != "ticket"
+            and is_radio_or_live_performance(item.source_name, item.title, item.snippet)
+        ):
+            if category == "other":
+                category = "concerts"
+            score = min(score + 18, 100)
+            reasons.append("boost:radio_live_performance")
         is_aggregator_item = self.content_scope == "ukraine_news" and self._looks_like_news_item(item)
         if is_aggregator_item and not matched:
             score = max(score, self._aggregator_score(item, category))

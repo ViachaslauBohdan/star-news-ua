@@ -8,7 +8,7 @@ def make_source(timeout: int, user_agent: str) -> HTMLSource:
     return HTMLSource(
         SourceConfig(
             name="Lux FM Stars",
-            base_url="https://lux.fm/stars_t25",
+            base_url="https://lux.fm/showbiz_t2",
             selectors={
                 "article": "article, .news-list__item, .news-card, .feed-item",
                 "title": "a, h2, h3, .title",

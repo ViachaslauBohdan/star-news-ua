@@ -138,3 +138,57 @@ def test_weekly_concert_afisha_builds_affiliate_links_and_dedups_today(tmp_path:
     assert "utm_source=uastarsnews" in sent_text
     assert "@stars_ads" in sent_text
     assert "#афіша #концерти #квитки" in sent_text
+
+
+def test_radio_live_performance_boost_and_same_day_fast_track(tmp_path: Path) -> None:
+    from app.models import RawItem, TrackedEntity
+    from app.services.relevance import RelevanceEngine
+    from app.services.source_runner import SourceRunner
+
+    entities = [TrackedEntity(name="Anna Trincher", aliases=["Анна Трінчер", "Трінчер"], category="singer", priority="P1")]
+    engine = RelevanceEngine(entities, threshold=60, content_scope="stars")
+
+    raw = RawItem(
+        source_name="Hit FM YouTube Live",
+        source_url="https://www.youtube.com/feeds/videos.xml?channel_id=UCqsoivTCmYi5oei-E2JVonw",
+        title="Анна Трінчер наживо в студії Хіт FM — Хеппі Ранок",
+        url="https://www.youtube.com/watch?v=demo123",
+        snippet="Акустичний виступ співачки у ранковому ефірі Хіт FM.",
+        published_at=datetime.now(UTC),
+    )
+    res = engine.analyze(raw)
+    assert res.is_relevant is True
+    assert res.category == "concerts"
+    assert "boost:radio_live_performance" in res.reasons
+    assert res.relevance_score >= 80
+
+    db = Database(tmp_path / "radio.db")
+    db.migrate()
+    runner = SourceRunner(Settings(app_profile="stars", content_scope="stars", db_path=tmp_path / "radio.db"), db)
+    today_item = NormalizedItem(
+        source_name="Hit FM YouTube Live",
+        title=raw.title,
+        url=raw.url,
+        canonical_url=raw.url,
+        published_at=datetime.now(UTC),
+        matched_entities=["Anna Trincher"],
+        category="concerts",
+        relevance_score=res.relevance_score,
+        fingerprint="radio-1",
+        similarity_key="anna trincher hit fm",
+    )
+    yesterday_item = NormalizedItem(
+        source_name="Hit FM YouTube Live",
+        title=raw.title,
+        url="https://www.youtube.com/watch?v=old123",
+        canonical_url="https://www.youtube.com/watch?v=old123",
+        published_at=datetime.now(UTC) - timedelta(days=2),
+        matched_entities=["Anna Trincher"],
+        category="concerts",
+        relevance_score=res.relevance_score,
+        fingerprint="radio-2",
+        similarity_key="anna trincher old",
+    )
+    assert runner._is_same_day_live_appearance(today_item) is True
+    assert runner._is_same_day_live_appearance(yesterday_item) is False
+

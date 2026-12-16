@@ -18,7 +18,7 @@ from app.services.digest import DigestService
 from app.services.extractor import Extractor
 from app.services.monetization import MonetizationService
 from app.services.publisher import Publisher
-from app.services.relevance import RelevanceEngine, is_russian_article, ticket_has_event_date
+from app.services.relevance import RelevanceEngine, is_radio_or_live_performance, is_russian_article, ticket_has_event_date
 from app.services.rewrite import RewriteService
 from app.utils.dates import KYIV_TZ
 from app.sources.base import SourceConfig
@@ -535,6 +535,24 @@ class SourceRunner:
             for token in ("терміново", "повітряна тривога", "ракетна небезпека", "пуски ракет", "зліт міг-31", "вибухи в")
         )
 
+    def _is_same_day_live_appearance(self, item, now: datetime | None = None) -> bool:
+        """Fast-track today's first live performance or radio appearance of a tracked star."""
+        if self.settings.content_scope != "stars":
+            return False
+        if not (item.matched_entities or item.primary_entity):
+            return False
+        if "source_kind=ticket" in (item.raw_body or ""):
+            return False
+        if not is_radio_or_live_performance(item.source_name, item.title, item.raw_snippet):
+            return False
+        if item.published_at is None:
+            return False
+        ref = (now or datetime.now(UTC)).astimezone(KYIV_TZ)
+        pub = item.published_at
+        if pub.tzinfo is None:
+            pub = pub.replace(tzinfo=UTC)
+        return pub.astimezone(KYIV_TZ).date() == ref.date()
+
     def _is_quiet_hours(self, now: datetime | None = None) -> bool:
         if not self.settings.quiet_hours_enabled:
             return False
@@ -610,11 +628,17 @@ class SourceRunner:
             candidates = self.db.ready_items_for_publish(limit=max(wave_size * 20, 100))
             if not candidates:
                 break
-            # Put breaking/corroborated (score >= 100 or emergency) at the very front, then whitelist P1 stories,
-            # keeping newest-first within tiers.
+            # Put breaking/corroborated (score >= 100 or emergency) and today's live/radio star appearances
+            # at the very front, then whitelist P1 stories, keeping newest-first within tiers.
             candidates.sort(
                 key=lambda pair: (
-                    1 if (self._is_breaking_item(pair[1]) or pair[1].relevance_score >= 100) else 0,
+                    1
+                    if (
+                        self._is_breaking_item(pair[1])
+                        or self._is_same_day_live_appearance(pair[1])
+                        or pair[1].relevance_score >= 100
+                    )
+                    else 0,
                     1 if p1_names.intersection(pair[1].matched_entities or []) else 0,
                     (pair[1].published_at or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
                     if pair[1].published_at
@@ -637,13 +661,14 @@ class SourceRunner:
                     stats.note(f"open_scope_rejected_before_publish:{item.source_name}:{item.url}")
                     continue
                 is_breaking = self._is_breaking_item(item)
+                is_live_today = self._is_same_day_live_appearance(item)
                 # Respect paid advertiser top-hold window and Kyiv quiet hours (except emergency alerts).
                 if (top_hold_active or quiet_now) and not is_breaking:
                     continue
-                # Respect pro-channel pacing cooldown between posts (urgent breaking news uses shorter cooldown).
+                # Respect pro-channel pacing cooldown between posts (breaking news and today's live/radio appearances use fast-track cooldown).
                 cooldown_minutes = (
                     self.settings.urgent_post_interval_minutes
-                    if is_breaking
+                    if (is_breaking or is_live_today)
                     else self.settings.min_post_interval_minutes
                 )
                 if cooldown_minutes > 0 and last_channel_post_at is not None:
