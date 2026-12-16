@@ -85,3 +85,59 @@ def test_formatter_strips_read_more_on_site_boilerplate() -> None:
     out = TelegramFormatter(content_scope="stars").format_post(item, rewrite)
     assert "Подробиці читайте на сайті" not in out
     assert "Чим закінчиться ця історія?" in out
+
+
+def test_formatter_hides_outbound_news_link_when_disabled_but_keeps_tickets() -> None:
+    news_item = NormalizedItem(
+        source_name="TSN Glamur",
+        title="Тіна Кароль відповіла на критику",
+        url="https://tsn.ua/glamur/tina-1",
+        canonical_url="https://tsn.ua/glamur/tina-1",
+        matched_entities=["Tina Karol"],
+        category="scandal",
+        fingerprint="fp-nolink",
+        similarity_key="tina",
+    )
+    ticket_item = NormalizedItem(
+        source_name="Concert.ua",
+        title="Анна Трінчер — концерт у Варшаві",
+        url="https://concert.ua/uk/event/anna-trincher",
+        canonical_url="https://concert.ua/uk/event/anna-trincher",
+        raw_body="source_kind=ticket",
+        matched_entities=["Anna Trincher"],
+        category="concerts",
+        fingerprint="fp-ticket",
+        similarity_key="trincher",
+    )
+    rewrite_news = RewriteResult(
+        hook="Тіна Кароль відповіла на критику",
+        text=(
+            "<b>Тіна Кароль відповіла на критику</b>\n\n"
+            "Співачка пояснила свою позицію у прямому ефірі.\n\n"
+            'Більше в джерелі: <a href="https://tsn.ua/glamur/tina-1">TSN Glamur</a> · <b><a href="https://t.me/uastarsnews">UA Stars News</a></b>\n\n'
+            "#скандал #ТінаКароль"
+        ),
+        short_title="Тіна Кароль",
+        hashtags=[],
+    )
+    rewrite_ticket = RewriteResult(
+        hook="Анна Трінчер — концерт у Варшаві",
+        text=(
+            "<b>Анна Трінчер — концерт у Варшаві</b>\n\n"
+            "Квитки від 199 PLN.\n\n"
+            'Більше в джерелі: <a href="https://concert.ua/uk/event/anna-trincher">Concert.ua</a> · <b><a href="https://t.me/uastarsnews">UA Stars News</a></b>\n\n'
+            "#квитки #АннаТрінчер"
+        ),
+        short_title="Анна Трінчер",
+        hashtags=[],
+    )
+
+    fmt = TelegramFormatter(content_scope="stars", show_external_source_link=False)
+    news_out = fmt.format_post(news_item, rewrite_news)
+    ticket_out = fmt.format_post(ticket_item, rewrite_ticket)
+
+    assert "https://tsn.ua/glamur/tina-1" not in news_out
+    assert "Джерело: TSN Glamur" in news_out
+    assert "https://t.me/uastarsnews" in news_out
+    assert 'href="https://concert.ua/uk/event/anna-trincher"' in ticket_out
+

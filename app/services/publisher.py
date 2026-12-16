@@ -25,6 +25,7 @@ class Publisher:
             post_emojis=settings.post_emojis,
             post_format=settings.post_format,
             category_hashtags=settings.category_hashtags,
+            show_external_source_link=settings.show_external_source_link,
         )
         self.client = TelegramBotClient(settings.telegram_bot_token, dry_run=settings.dry_run)
         self.monetization = MonetizationService(settings, db, client=self.client)

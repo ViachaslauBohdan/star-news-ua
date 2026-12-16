@@ -15,12 +15,14 @@ class TelegramFormatter:
         post_emojis: bool = False,
         post_format: str = "detailed",
         category_hashtags: bool | None = None,
+        show_external_source_link: bool = True,
     ):
         self.content_scope = content_scope
         self.post_emojis = post_emojis
         self.post_format = post_format if post_format in {"detailed", "standard", "short"} else "detailed"
         # None keeps the template's own hashtag lines untouched (legacy behaviour for tests/tools).
         self.category_hashtags = category_hashtags
+        self.show_external_source_link = show_external_source_link
 
     def format_post(self, item: NormalizedItem, rewrite: RewriteResult) -> str:
         text = rewrite.text if self.post_emojis else strip_emojis(rewrite.text)
@@ -42,6 +44,8 @@ class TelegramFormatter:
         hashtag_blocks = [b for b in blocks if _is_hashtag_block(b)]
         blocks = [b for b in blocks if not _is_hashtag_block(b)]
         footer = [b for b in blocks[1:] if _is_footer_block(b)]
+        if not self.show_external_source_link and "source_kind=ticket" not in (item.raw_body or ""):
+            footer = [_strip_external_source_anchor(b) for b in footer]
         body = [
             b
             for b in blocks[1:]
@@ -87,9 +91,19 @@ def _is_hashtag_block(block: str) -> bool:
 
 
 _READ_MORE_RE = re.compile(
-    r"^(подробиці|деталі|більше|про\s+це)\s+(читайте|дізнайтеся|дивіться)\s+(на\s+сайті|у\s+матеріалі|тут|за\s+посиланням)\.?$",
+    r"^(подробиці|деталі|детальніше|більше|про\s+це|читайте|дивіться)\s+.*(на\s+сайті|у\s+матеріалі|у\s+нашому\s+матеріалі|за\s+посиланням|тут)\.?$",
     re.IGNORECASE,
 )
+
+_SOURCE_ANCHOR_RE = re.compile(
+    r'Більше\s+в\s+джерелі:\s*<a\s+href="[^"]+">([^<]+)</a>',
+    re.IGNORECASE,
+)
+
+
+def _strip_external_source_anchor(block: str) -> str:
+    """Replace outbound news link with plain-text credit so readers stay inside Telegram."""
+    return _SOURCE_ANCHOR_RE.sub(r"Джерело: \1", block)
 
 
 def _is_read_more_boilerplate(block: str) -> bool:

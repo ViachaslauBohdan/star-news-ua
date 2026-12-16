@@ -63,6 +63,7 @@ jobs:
       QUIET_HOURS_START: "23"
       QUIET_HOURS_END: "7"
       SHOW_SOURCE_INLINE_BUTTON: "false"
+      SHOW_EXTERNAL_SOURCE_LINK: "false"
       SHARE_BUTTON_CHANNEL: uastarsnews
       DELAYED_PUBLISH_SECONDS: "180"
       MIN_POST_INTERVAL_MINUTES: "40"  # fewer, stronger posts: ~40/day read as spam to new subscribers

@@ -49,7 +49,16 @@ GRAPH_VERSION = "v21.0"
 CAPTION_LIMIT = 2200
 # Instagram finds posts by hashtags (Telegram has no feed): broad Ukrainian showbiz tags after the post's own.
 DISCOVERY_HASHTAGS = ["#зіркиua", "#українськізірки", "#шоубізнес", "#новинишоубізнесу", "#плітки"]
-TELEGRAM_CTA = "Більше новин першими — у нашому Telegram (посилання в профілі)"
+TELEGRAM_CTA = "⚡ Головні зіркові новини швидше за ЗМІ — у нашому Telegram @uastarsnews (лінк у шапці профілю) 👆"
+
+
+def telegram_funnel_cta(item: NormalizedItem) -> str:
+    """Category-specific Instagram -> Telegram conversion CTA pointing to @uastarsnews."""
+    if item.category == "concerts" or "source_kind=ticket" in (item.raw_body or ""):
+        return "🎟 Усі ціни та прямі посилання на квитки — у нашому Telegram @uastarsnews (лінк у шапці профілю) 👆"
+    if extract_item_video_url(item) or (item.source_name or "").endswith(("Telegram", "Discovery", "Social")):
+        return "⚡ Повне відео, кружечки зірок та інсайди швидше за ЗМІ — у Telegram @uastarsnews (лінк у шапці) 👆"
+    return TELEGRAM_CTA
 MIN_RATIO, MAX_RATIO = 4 / 5, 1.91  # width / height allowed for feed photos
 TARGET_WIDTH = 1080
 
@@ -194,7 +203,7 @@ def instagram_caption(telegram_text: str, item: NormalizedItem) -> str:
     blocks: list[str] = []
     for block in text.split("\n\n"):
         lowered = block.casefold()
-        if "більше в джерелі" in lowered or "t.me/" in lowered:
+        if "більше в джерелі" in lowered or "t.me/" in lowered or lowered.startswith("джерело:"):
             continue  # Telegram footer with links and the channel brand
         plain = html.unescape(re.sub(r"<[^>]+>", "", block)).strip()
         if plain:
@@ -203,7 +212,7 @@ def instagram_caption(telegram_text: str, item: NormalizedItem) -> str:
     body = [b for b in blocks if not b.startswith("#")]
     if item.source_name:
         body.append(f"Джерело: {item.source_name}")
-    body.append(TELEGRAM_CTA)
+    body.append(telegram_funnel_cta(item))
     own = " ".join(hashtags).split()
     tags = own + [t for t in DISCOVERY_HASHTAGS if t not in own]
     caption = "\n\n".join([*body, " ".join(tags)] if tags else body)
@@ -217,7 +226,7 @@ def _extract_spec_from_telegram(telegram_text: str, item: NormalizedItem) -> Vir
     question = ""
     for raw_block in (telegram_text or "").split("\n\n"):
         lowered = raw_block.casefold()
-        if "більше в джерелі" in lowered or "t.me/" in lowered:
+        if "більше в джерелі" in lowered or "t.me/" in lowered or lowered.startswith("джерело:"):
             continue
         clean = html.unescape(re.sub(r"<[^>]+>", "", strip_emojis(raw_block))).strip()
         if not clean or clean.startswith("#"):
@@ -414,10 +423,11 @@ class InstagramMirror:
                         "content": (
                             "Ти шеф-редактор вірусного українського Instagram-медіа про шоу-бізнес «Зірки UA». "
                             "Пиши ТІЛЬКИ сучасною живою українською мовою без вигаданих фактів і без кліше «Читайте на сайті». "
+                            "Якщо в джерелі є конкретні суми/ціни (квитки, образи, гонорари, збори), дати або яскрава пряма цитата — обов'язково винеси їх на перший план. "
                             "Поверни JSON з ключами:\n"
-                            "- cover_headline: ударний заголовок для обкладинки (6–10 слів, інтрига + ім'я зірки, жодних обірваних речень);\n"
+                            "- cover_headline: ударний заголовок для обкладинки (5–9 слів, інтрига + ім'я зірки + цифра/цитата якщо є, жодних обірваних речень);\n"
                             "- slide2_body: 2–3 короткі конкретні речення з головними фактами/цитатою без води (до 280 символів);\n"
-                            "- question: гостре дискусійне запитання на 1 речення, щоб люди сперечалися в коментарях;\n"
+                            "- question: гостре бінарне запитання з вибором двох позицій на 1 речення, щоб люди сперечалися в коментарях;\n"
                             "- caption_hook: перший рядок опису поста з 1 доречним емодзі (до 105 символів, чіпляє до кнопки «ще»)."
                         ),
                     },
@@ -456,7 +466,7 @@ class InstagramMirror:
                 caption_blocks.append(f"Зірки: {mention_line}")
             if item.source_name:
                 caption_blocks.append(f"Джерело: {item.source_name}")
-            caption_blocks.append(TELEGRAM_CTA)
+            caption_blocks.append(telegram_funnel_cta(item))
             caption_blocks.append(" ".join(tags))
             caption = "\n\n".join(b for b in caption_blocks if b.strip())[:CAPTION_LIMIT]
             return spec, caption

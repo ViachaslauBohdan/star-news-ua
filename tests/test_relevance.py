@@ -233,7 +233,10 @@ def test_ticket_post_explains_concert_and_has_ticket_hashtag() -> None:
     assert "Дата: 14 березня 2027" in text
     assert "Місце: Варшава" in text
     assert text.rstrip().splitlines()[-1] == "#квитки #концерти #MONATIK"
-    assert "<i>Підете на концерт?</i>" in text or "<i>Яку пісню найбільше чекаєте почути наживо?</i>" in text
+    assert (
+        "<i>Підете на концерт, чи ціни на квитки зараз кусаються?</i>" in text
+        or "<i>Яку пісню найбільше хотіли б почути наживо на цьому концерті?</i>" in text
+    )
 
 
 def test_untracked_stars_post_uses_stars_style_and_category_hashtag() -> None:

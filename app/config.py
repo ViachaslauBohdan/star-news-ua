@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     quiet_hours_start: int = Field(default=23, ge=0, le=23)
     quiet_hours_end: int = Field(default=7, ge=0, le=23)
     show_source_inline_button: bool = False
+    # Keep readers inside Telegram by default for editorial posts (ticket/affiliate links still stay clickable).
+    show_external_source_link: bool = True
     # Public channel username (without @) for the "share" button under each post; empty = no button.
     share_button_channel: str = ""
     delayed_publish_seconds: int = Field(default=300, ge=0)
