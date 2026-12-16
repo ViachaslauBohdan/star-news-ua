@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import asyncio
 
+import requests
+import structlog
+
 from app.config import Settings
 from app.db import Database
 from app.models import ItemStatus, NormalizedItem, RewriteResult, TelegramPublishResult
 from app.services.formatter import TelegramFormatter
-from app.services.instagram import InstagramMirror
+from app.services.instagram import ENTITY_UK_LABELS, InstagramMirror
+from app.services.instagram_cards import ViralCardSpec, render_cover_card
 from app.services.monetization import (
     MonetizationService,
     apply_affiliate_url,
@@ -15,6 +19,8 @@ from app.services.monetization import (
 )
 from app.services.polls import PollService
 from app.telegram.bot_client import TelegramBotClient
+
+log = structlog.get_logger()
 
 
 class Publisher:
@@ -48,15 +54,20 @@ class Publisher:
         button_label = "🎟 Купити квитки ↗️" if is_ticket else ("Детальніше ↗️" if is_affiliate else "Більше в джерелі ↗️")
 
         target_chat = self._target_chat()
+        image_url = self._image_url(item, rewrite)
+        photo_bytes: bytes | None = None
+        if self.settings.telegram_branded_cover and image_url and not self.settings.dry_run:
+            photo_bytes = await asyncio.to_thread(self._render_branded_cover_sync, item, rewrite, image_url)
         try:
-            result = await self.client.send_message(
-                target_chat,
-                text,
+            send_kwargs = dict(
                 source_url=outbound_url,
-                image_url=self._image_url(item, rewrite),
+                image_url=image_url,
                 button_label=button_label,
                 show_button=show_button,
             )
+            if photo_bytes is not None:
+                send_kwargs["photo_bytes"] = photo_bytes
+            result = await self.client.send_message(target_chat, text, **send_kwargs)
         except Exception:
             self.db.mark_item_status(item_id, ItemStatus.FAILED)
             raise
@@ -99,6 +110,35 @@ class Publisher:
         if not self.settings.dry_run:
             await asyncio.sleep(30)
         await self.monetization.maybe_publish_cross_promo()
+
+    def _render_branded_cover_sync(
+        self, item: NormalizedItem, rewrite: RewriteResult, image_url: str
+    ) -> bytes | None:
+        """Download main photo and overlay a crisp, factual magazine headline (single 1080x1350 card)."""
+        try:
+            resp = requests.get(
+                image_url,
+                headers={"User-Agent": self.settings.user_agent},
+                timeout=12,
+            )
+            resp.raise_for_status()
+            raw_bytes = resp.content
+            if not raw_bytes or len(raw_bytes) < 1024:
+                return None
+            main_ent = item.matched_entities[0] if item.matched_entities else (item.primary_entity or "")
+            entity_label = ENTITY_UK_LABELS.get(main_ent, main_ent)
+            headline = (rewrite.hook or item.title or "").strip()
+            spec = ViralCardSpec(
+                headline=headline,
+                body="",
+                question="",
+                category=item.category or "other",
+                entity_label=entity_label,
+            )
+            return render_cover_card(raw_bytes, spec, total_slides=1)
+        except Exception as exc:
+            log.warning("telegram_branded_cover_fallback_to_raw", url=image_url, error=str(exc)[:200])
+            return None
 
     def _image_url(self, item: NormalizedItem, rewrite: RewriteResult | None = None) -> str | None:
         _ = rewrite  # image_query may be used when a resolver maps query → URL

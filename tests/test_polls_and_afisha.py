@@ -192,3 +192,41 @@ def test_radio_live_performance_boost_and_same_day_fast_track(tmp_path: Path) ->
     assert runner._is_same_day_live_appearance(today_item) is True
     assert runner._is_same_day_live_appearance(yesterday_item) is False
 
+
+def test_telegram_branded_cover_renders_single_1080x1350_jpeg(tmp_path: Path, monkeypatch) -> None:
+    import io
+    from PIL import Image
+    from app.models import RewriteResult
+    from app.services.publisher import Publisher
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1200, 800), (40, 80, 140)).save(buf, format="JPEG")
+    sample_jpg = buf.getvalue()
+
+    class _Resp:
+        content = sample_jpg
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr("app.services.publisher.requests.get", lambda *a, **kw: _Resp())
+    db = Database(tmp_path / "cover.db")
+    db.migrate()
+    pub = Publisher(Settings(telegram_branded_cover=True, db_path=tmp_path / "cover.db"), db)
+    item = NormalizedItem(
+        source_name="Hit FM YouTube Live",
+        title="Анна Трінчер заспівала наживо в студії Хіт FM",
+        url="https://youtube.com/watch?v=1",
+        canonical_url="https://youtube.com/watch?v=1",
+        matched_entities=["Anna Trincher"],
+        category="concerts",
+        fingerprint="cov-1",
+        similarity_key="trincher",
+    )
+    rewrite = RewriteResult(hook="Анна Трінчер заспівала наживо в студії Хіт FM", text="test", short_title="test", hashtags=[])
+    out = pub._render_branded_cover_sync(item, rewrite, "https://example.com/photo.jpg")
+    assert out is not None
+    img = Image.open(io.BytesIO(out))
+    assert img.format == "JPEG"
+    assert img.size == (1080, 1350)
+
+

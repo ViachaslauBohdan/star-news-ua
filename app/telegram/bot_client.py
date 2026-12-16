@@ -31,6 +31,7 @@ class TelegramBotClient:
         source_url: str | None = None,
         image_url: str | None = None,
         *,
+        photo_bytes: bytes | None = None,
         button_label: str | None = None,
         show_button: bool = True,
     ) -> TelegramPublishResult:
@@ -42,11 +43,12 @@ class TelegramBotClient:
             label = (button_label or "Більше в джерелі ↗️").strip()
             reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, url=source_url)]])
 
-        if image_url:
+        photo_payload: bytes | str | None = photo_bytes or image_url
+        if photo_payload:
             try:
                 message = await self._bot.send_photo(
                     chat_id=chat_id,
-                    photo=image_url,
+                    photo=photo_payload,
                     caption=self._photo_caption(text, source_url),
                     parse_mode=ParseMode.HTML,
                     reply_markup=reply_markup,
@@ -64,7 +66,7 @@ class TelegramBotClient:
                     try:
                         message = await self._bot.send_photo(
                             chat_id=chat_id,
-                            photo=image_url,
+                            photo=photo_payload,
                             caption=plain_caption[:1024],
                             reply_markup=reply_markup,
                             read_timeout=25,
