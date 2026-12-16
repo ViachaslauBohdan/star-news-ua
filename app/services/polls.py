@@ -105,7 +105,7 @@ class PollService:
         cap = self.settings.daily_polls_cap
         if cap <= 0 or not target_chat:
             return {"published": False, "reason": "disabled"}
-        if item.relevance_score < 70 and "source_kind=ticket" not in (item.raw_body or ""):
+        if item.relevance_score < 60 and "source_kind=ticket" not in (item.raw_body or ""):
             return {"published": False, "reason": "low_score"}
 
         poll = build_poll_for_item(item)
