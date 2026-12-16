@@ -210,8 +210,6 @@ def instagram_caption(telegram_text: str, item: NormalizedItem) -> str:
             blocks.append(plain)
     hashtags = [b for b in blocks if b.startswith("#")]
     body = [b for b in blocks if not b.startswith("#")]
-    if item.source_name:
-        body.append(f"Джерело: {item.source_name}")
     body.append(telegram_funnel_cta(item))
     own = " ".join(hashtags).split()
     tags = own + [t for t in DISCOVERY_HASHTAGS if t not in own]
@@ -464,8 +462,6 @@ class InstagramMirror:
             caption_blocks = [hook, body, f"💬 {question}"]
             if mention_line:
                 caption_blocks.append(f"Зірки: {mention_line}")
-            if item.source_name:
-                caption_blocks.append(f"Джерело: {item.source_name}")
             caption_blocks.append(telegram_funnel_cta(item))
             caption_blocks.append(" ".join(tags))
             caption = "\n\n".join(b for b in caption_blocks if b.strip())[:CAPTION_LIMIT]

@@ -95,22 +95,15 @@ _READ_MORE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SOURCE_ANCHOR_RE = re.compile(
-    r'Більше\s+в\s+джерелі:\s*<a\s+href="[^"]+">([^<]+)</a>',
+_SOURCE_PREFIX_RE = re.compile(
+    r'Більше\s+в\s+джерелі:\s*<a\s+href="[^"]+">[^<]+</a>(?:\s*·\s*)?',
     re.IGNORECASE,
 )
 
 
-_DOMAIN_DOT_RE = re.compile(r"\b([A-Za-z0-9-]+)\.(net|ua|com|org|pl|eu|info|tv|fm)\b", re.IGNORECASE)
-
-
 def _strip_external_source_anchor(block: str) -> str:
-    """Replace outbound news link with plain-text credit (and neutralize domain dots so Telegram won't auto-link)."""
-    def _repl(match: re.Match[str]) -> str:
-        name = _DOMAIN_DOT_RE.sub(r"\1·\2", match.group(1))
-        return f"Джерело: {name}"
-
-    return _SOURCE_ANCHOR_RE.sub(_repl, block)
+    """Remove external source credit completely so only the channel's own brand remains."""
+    return _SOURCE_PREFIX_RE.sub("", block).strip()
 
 
 def _is_read_more_boilerplate(block: str) -> bool:

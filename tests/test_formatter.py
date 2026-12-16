@@ -137,7 +137,8 @@ def test_formatter_hides_outbound_news_link_when_disabled_but_keeps_tickets() ->
     ticket_out = fmt.format_post(ticket_item, rewrite_ticket)
 
     assert "https://tsn.ua/glamur/tina-1" not in news_out
-    assert "Джерело: TSN Glamur" in news_out
+    assert "Джерело" not in news_out
+    assert "TSN Glamur" not in news_out
     assert "https://t.me/uastarsnews" in news_out
     assert 'href="https://concert.ua/uk/event/anna-trincher"' in ticket_out
 
