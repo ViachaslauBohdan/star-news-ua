@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
             "publish-one",
             "publish-ready",
             "publish-digest",
+            "publish-concert-afisha",
             "ad-lifecycle",
             "ad-add",
             "ad-list",
@@ -44,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--limit", type=int, default=50, help="Maximum health rows to print")
     parser.add_argument("--slot", choices=["morning", "evening"], default="evening", help="Digest slot")
+    parser.add_argument("--days", type=int, default=14, help="Lookback window in days for concert afisha")
     parser.add_argument("--force", action="store_true", help="Force digest even if already sent today")
     parser.add_argument("--advertiser", default="", help="Advertiser name for ad-add")
     parser.add_argument("--format", dest="ad_format", choices=["1/24", "2/48", "permanent"], default="1/24")
@@ -159,6 +161,10 @@ async def async_main() -> None:
             return
         if args.command == "publish-digest":
             result = await DigestService(settings, db).publish_digest(slot=args.slot, force=args.force)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return
+        if args.command == "publish-concert-afisha":
+            result = await DigestService(settings, db).publish_concert_afisha(force=args.force, days=args.days)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return
         if args.command == "run":

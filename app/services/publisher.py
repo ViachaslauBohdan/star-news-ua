@@ -13,6 +13,7 @@ from app.services.monetization import (
     is_ticket_url,
     parse_affiliate_rules,
 )
+from app.services.polls import PollService
 from app.telegram.bot_client import TelegramBotClient
 
 
@@ -31,6 +32,7 @@ class Publisher:
         self.monetization = MonetizationService(settings, db, client=self.client)
         self._affiliate_rules = parse_affiliate_rules(settings.affiliate_params_json)
         self.instagram = InstagramMirror(settings, db)
+        self.polls = PollService(settings, db, client=self.client)
 
     async def publish(self, item_id: int, item: NormalizedItem, rewrite: RewriteResult) -> TelegramPublishResult:
         if self.db.item_already_published(item_id):
@@ -81,6 +83,7 @@ class Publisher:
         if self.settings.auto_publish and result.sent:
             # Same post, same moment: mirror to Instagram (paced and capped inside; never breaks Telegram).
             await asyncio.to_thread(self.instagram.mirror, item_id, item, text, self._image_url(item, rewrite))
+            await self.polls.maybe_publish_poll(item, result.chat_id or target_chat)
         await self._maybe_publish_ad_slot(target_chat)
         await self._maybe_publish_cross_promo()
         return result

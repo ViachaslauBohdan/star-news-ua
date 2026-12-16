@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+from app.config import Settings
+from app.db import Database
+from app.models import ItemStatus, NormalizedItem
+from app.services.digest import DigestService
+from app.services.polls import PollService, build_poll_for_item
+
+
+class _FakeTelegramClient:
+    def __init__(self) -> None:
+        self.polls: list[dict] = []
+        self.messages: list[dict] = []
+
+    async def send_poll(self, chat_id: str, question: str, options: list[str], *, is_anonymous: bool = True):
+        self.polls.append({"chat_id": chat_id, "question": question, "options": options, "is_anonymous": is_anonymous})
+        return SimpleNamespace(sent=True, message_id=700 + len(self.polls), chat_id=chat_id, dry_run=False, text=question)
+
+    async def send_message(self, chat_id: str, text: str, **kwargs):
+        self.messages.append({"chat_id": chat_id, "text": text, **kwargs})
+        return SimpleNamespace(sent=True, message_id=800 + len(self.messages), chat_id=chat_id, dry_run=False, text=text)
+
+
+def test_native_polls_respect_daily_cap_and_cooldown(tmp_path: Path) -> None:
+    db = Database(tmp_path / "polls.db")
+    db.migrate()
+    settings = Settings(
+        app_profile="stars",
+        content_scope="stars",
+        telegram_channel_id="@uastarsnews",
+        dry_run=True,
+        auto_publish=True,
+        daily_polls_cap=2,
+        poll_min_interval_hours=5,
+        db_path=tmp_path / "polls.db",
+    )
+    fake = _FakeTelegramClient()
+    svc = PollService(settings, db, client=fake)
+
+    scandal = NormalizedItem(
+        source_name="TSN Glamur",
+        title="Тіна Кароль відповіла на критику",
+        url="https://tsn.ua/1",
+        canonical_url="https://tsn.ua/1",
+        matched_entities=["Tina Karol"],
+        category="scandal",
+        relevance_score=85,
+        fingerprint="p1",
+        similarity_key="tina 1",
+    )
+    concert = NormalizedItem(
+        source_name="Concert.ua",
+        title="Анна Трінчер — концерт у Варшаві",
+        url="https://concert.ua/2",
+        canonical_url="https://concert.ua/2",
+        raw_body="source_kind=ticket",
+        matched_entities=["Anna Trincher"],
+        category="concerts",
+        relevance_score=88,
+        fingerprint="p2",
+        similarity_key="trincher 2",
+    )
+
+    q_scandal, opts_scandal = build_poll_for_item(scandal)
+    assert "Тіна Кароль" in q_scandal and len(opts_scandal) == 3
+
+    now = datetime.now(UTC)
+    r1 = asyncio.run(svc.maybe_publish_poll(scandal, "@uastarsnews", now=now))
+    assert r1["published"] is True
+
+    # Within 5h cooldown -> blocked
+    r2 = asyncio.run(svc.maybe_publish_poll(concert, "@uastarsnews", now=now + timedelta(hours=2)))
+    assert r2["published"] is False and r2["reason"] == "poll_cooldown_active"
+
+    # After 6h cooldown -> second poll allowed (cap=2)
+    r3 = asyncio.run(svc.maybe_publish_poll(concert, "@uastarsnews", now=now + timedelta(hours=6)))
+    assert r3["published"] is True
+    assert len(fake.polls) == 2
+
+    # Third poll on the same Kyiv day -> blocked by daily cap
+    r4 = asyncio.run(svc.maybe_publish_poll(scandal, "@uastarsnews", now=now))
+    assert r4["published"] is False and r4["reason"] == "daily_cap_reached"
+
+
+def test_weekly_concert_afisha_builds_affiliate_links_and_dedups_today(tmp_path: Path) -> None:
+    db = Database(tmp_path / "afisha.db")
+    db.migrate()
+    db.seed_defaults("stars")
+    for idx, (title, url) in enumerate(
+        [
+            ("Анна Трінчер — концерт у Варшаві (28.03)", "https://mticket.pl/en/warszawa/anna-trincher-4786.html"),
+            ("MONATIK — великий тур у Празі", "https://concert.ua/uk/event/monatik-prague"),
+            ("DOROFEEVA — сольний концерт у Києві", "https://concert.ua/uk/event/dorofeeva-kyiv"),
+        ],
+        start=1,
+    ):
+        db.insert_discovered_item(
+            NormalizedItem(
+                source_name="Concert.ua",
+                title=title,
+                url=url,
+                canonical_url=url,
+                raw_body="source_kind=ticket",
+                category="concerts",
+                relevance_score=90,
+                fingerprint=f"af-{idx}",
+                similarity_key=f"afisha {idx}",
+            ),
+            status=ItemStatus.PUBLISHED,
+        )
+
+    settings = Settings(
+        app_profile="stars",
+        content_scope="stars",
+        telegram_channel_id="@uastarsnews",
+        ad_contact_handle="@stars_ads",
+        affiliate_params_json='{"concert.ua":{"utm_source":"uastarsnews"},"mticket.pl":{"utm_source":"uastarsnews"}}',
+        dry_run=False,
+        auto_publish=True,
+        db_path=tmp_path / "afisha.db",
+    )
+    fake = _FakeTelegramClient()
+    digest = DigestService(settings, db, client=fake)
+
+    res1 = asyncio.run(digest.publish_concert_afisha())
+    res2 = asyncio.run(digest.publish_concert_afisha())
+
+    assert res1["published"] is True
+    assert res1["concerts_count"] == 3
+    assert res2["published"] is False and res2["reason"] == "already_published_today"
+    sent_text = fake.messages[0]["text"]
+    assert "Афіша тижня" in sent_text
+    assert "utm_source=uastarsnews" in sent_text
+    assert "@stars_ads" in sent_text
+    assert "#афіша #концерти #квитки" in sent_text

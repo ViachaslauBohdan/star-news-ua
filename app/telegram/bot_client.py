@@ -181,6 +181,36 @@ class TelegramBotClient:
         except Exception:
             return None
 
+    async def send_poll(
+        self,
+        chat_id: str,
+        question: str,
+        options: list[str],
+        *,
+        is_anonymous: bool = True,
+    ) -> TelegramPublishResult:
+        clean_q = (question or "").strip()[:300]
+        clean_opts = [(o or "").strip()[:100] for o in options if (o or "").strip()][:10]
+        if len(clean_opts) < 2 or not clean_q:
+            return TelegramPublishResult(sent=False, dry_run=self.dry_run, text="", chat_id=chat_id)
+        if self.dry_run or not self._bot:
+            return TelegramPublishResult(sent=False, dry_run=True, text=clean_q, chat_id=chat_id)
+        message = await self._bot.send_poll(
+            chat_id=chat_id,
+            question=clean_q,
+            options=clean_opts,
+            is_anonymous=is_anonymous,
+            read_timeout=20,
+            write_timeout=20,
+        )
+        return TelegramPublishResult(
+            sent=True,
+            message_id=message.message_id,
+            chat_id=str(message.chat_id),
+            dry_run=False,
+            text=clean_q,
+        )
+
     async def delete_message(self, chat_id: str, message_id: int) -> bool:
         if self.dry_run or not self._bot:
             return True

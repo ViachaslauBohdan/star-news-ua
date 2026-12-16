@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from app.config import Settings
 from app.db import Database
+from app.services.monetization import apply_affiliate_url, parse_affiliate_rules
 from app.services.news_format import _clean_source_headline
 from app.telegram.bot_client import TelegramBotClient
 from app.utils.dates import KYIV_TZ
@@ -96,3 +97,72 @@ class DigestService:
             source_name="Daily Digest",
         )
         return {"published": True, "slot": clean_slot, "items_count": len(items), "message_id": result.message_id}
+
+    def build_concert_afisha_html(self, items: list[dict]) -> str:
+        """Build a save-worthy weekly concert afisha (Ukraine + Europe) with affiliate ticket links."""
+        rules = parse_affiliate_rules(self.settings.affiliate_params_json)
+        lines: list[str] = []
+        seen_titles: set[str] = set()
+        for row in items:
+            raw_title = _clean_source_headline(str(row.get("title") or ""))
+            title = truncate(raw_title, 95)
+            if not title:
+                continue
+            key = title.casefold()
+            if key in seen_titles:
+                continue
+            seen_titles.add(key)
+            url = str(row.get("url") or "").strip()
+            if url:
+                outbound, _ = apply_affiliate_url(url, rules)
+                lines.append(
+                    f'🎤 <b>{html.escape(title)}</b> — <a href="{html.escape(outbound, quote=True)}">Квитки ↗️</a>'
+                )
+            else:
+                lines.append(f"🎤 <b>{html.escape(title)}</b>")
+            if len(lines) >= 7:
+                break
+
+        if len(lines) < 2:
+            return ""
+
+        header = "🎟 <b>Афіша тижня: концерти українських зірок (Україна + Європа)</b>"
+        question = "<i>На чий концерт пішли б першим? Пишіть у коментарях</i>"
+        brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
+        footer_parts = [brand]
+        contact = (self.settings.ad_contact_handle or "").strip()
+        if contact:
+            footer_parts.append(f"Афіші та реклама: {html.escape(contact)}")
+        return (
+            f"{header}\n\n"
+            + "\n".join(lines)
+            + f"\n\n{question}\n\n"
+            + " · ".join(footer_parts)
+            + "\n\n#афіша #концерти #квитки"
+        )
+
+    async def publish_concert_afisha(self, *, force: bool = False, days: int = 14) -> dict:
+        post_type = "digest_afisha"
+        today_kyiv = datetime.now(UTC).astimezone(KYIV_TZ).strftime("%Y-%m-%d")
+        if not force and self.db.digest_already_published_today(post_type, today_kyiv):
+            return {"published": False, "reason": "already_published_today"}
+
+        items = self.db.recent_concert_items_for_afisha(days=days, limit=12)
+        if len(items) < 2:
+            return {"published": False, "reason": "not_enough_concerts", "count": len(items)}
+
+        text = self.build_concert_afisha_html(items)
+        target_chat = self._target_chat()
+        if not text or not target_chat:
+            return {"published": False, "reason": "missing_target_or_text"}
+
+        result = await self.client.send_message(target_chat, text, show_button=False)
+        self.db.record_special_post(
+            telegram_message_id=result.message_id,
+            telegram_chat_id=result.chat_id or target_chat,
+            published_text=text,
+            post_type=post_type,
+            category="concerts",
+            source_name="Weekly Concert Afisha",
+        )
+        return {"published": True, "concerts_count": min(len(items), 7), "message_id": result.message_id}

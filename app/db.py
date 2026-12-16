@@ -1592,14 +1592,18 @@ class Database:
             )
 
     def digest_already_published_today(self, post_type: str, kyiv_date_prefix: str) -> bool:
+        return self.special_post_count_today(post_type, kyiv_date_prefix) > 0
+
+    def special_post_count_today(self, post_type: str, kyiv_date_prefix: str) -> int:
         with self.connect() as conn:
             ph = "%s" if self.is_postgres else "?"
             rows = conn.execute(
-                f"SELECT published_at FROM published_posts WHERE post_type = {ph} ORDER BY id DESC LIMIT 5",
+                f"SELECT published_at FROM published_posts WHERE post_type = {ph} ORDER BY id DESC LIMIT 20",
                 (post_type,),
             ).fetchall()
         from app.utils.dates import KYIV_TZ
 
+        count = 0
         for row in rows:
             raw = row["published_at"]
             if not raw:
@@ -1609,10 +1613,67 @@ class Database:
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=UTC)
                 if dt.astimezone(KYIV_TZ).strftime("%Y-%m-%d") == kyiv_date_prefix:
-                    return True
+                    count += 1
             except ValueError:
                 continue
-        return False
+        return count
+
+    def last_special_post_at(self, post_type: str) -> datetime | None:
+        with self.connect() as conn:
+            ph = "%s" if self.is_postgres else "?"
+            row = conn.execute(
+                f"SELECT MAX(published_at) AS last_at FROM published_posts WHERE post_type = {ph}",
+                (post_type,),
+            ).fetchone()
+        raw = row["last_at"] if row else None
+        if not raw:
+            return None
+        if isinstance(raw, datetime):
+            return raw if raw.tzinfo else raw.replace(tzinfo=UTC)
+        try:
+            parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        except ValueError:
+            return None
+
+    def recent_concert_items_for_afisha(self, *, days: int = 14, limit: int = 10) -> list[dict[str, Any]]:
+        cutoff = datetime.now(UTC) - timedelta(days=max(days, 1))
+        with self.connect() as conn:
+            ph = "%s" if self.is_postgres else "?"
+            rows = conn.execute(
+                f"""
+                SELECT id, title, url, canonical_url, raw_snippet, raw_body,
+                       category, matched_entities_json, relevance_score, created_at
+                FROM discovered_items
+                WHERE (category = 'concerts' OR raw_body LIKE '%source_kind=ticket%')
+                  AND status IN ('ready', 'published')
+                ORDER BY id DESC
+                LIMIT {ph}
+                """,
+                (max(limit * 6, 60),),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for row in rows:
+            item = dict(row)
+            raw_created = item.get("created_at")
+            if raw_created:
+                try:
+                    dt = datetime.fromisoformat(str(raw_created).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=UTC)
+                    if dt < cutoff:
+                        continue
+                except ValueError:
+                    pass
+            key = str(item.get("canonical_url") or item.get("url") or item.get("title") or "").strip().casefold()
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            out.append(item)
+            if len(out) >= limit:
+                break
+        return out
 
     def recent_published_for_digest(self, *, hours: int = 12, limit: int = 8) -> list[dict[str, Any]]:
         cutoff = datetime.now(UTC) - timedelta(hours=hours)

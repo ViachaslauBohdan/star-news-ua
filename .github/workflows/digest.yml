@@ -16,6 +16,7 @@ on:
         options:
           - morning
           - evening
+          - afisha
 
 permissions:
   contents: read
@@ -61,6 +62,7 @@ jobs:
       TELEGRAM_CHANNEL_ID: "@uastarsnews"
       DATABASE_URL: ${{ secrets.DATABASE_URL_STARS }}
       AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
+      AFFILIATE_PARAMS_JSON: ${{ vars.AFFILIATE_PARAMS_JSON || '{"concert.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"karabas.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"kontramarka.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"ticketsbox.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.eu":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.pl":{"utm_source":"uastarsnews","utm_medium":"telegram"}}' }}
       APP_PROFILE: stars
       CONTENT_SCOPE: stars
       DRY_RUN: "false"
@@ -75,8 +77,17 @@ jobs:
       - name: Publish UA Stars digest
         run: |
           SLOT="${{ github.event.inputs.slot }}"
+          if [ "$SLOT" = "afisha" ]; then
+            python -m app.main publish-concert-afisha
+            exit 0
+          fi
           if [ -z "$SLOT" ]; then
             HOUR=$(date -u +%H)
             if [ "$HOUR" -lt 12 ]; then SLOT="morning"; else SLOT="evening"; fi
           fi
           python -m app.main publish-digest --slot "$SLOT"
+          # Every Thursday evening also publish the weekly Ukraine + Europe concert afisha with ticket links.
+          DOW=$(date -u +%u)
+          if [ "$SLOT" = "evening" ] && [ "$DOW" = "4" ]; then
+            python -m app.main publish-concert-afisha
+          fi

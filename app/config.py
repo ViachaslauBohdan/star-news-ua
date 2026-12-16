@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     show_source_inline_button: bool = False
     # Keep readers inside Telegram by default for editorial posts (ticket/affiliate links still stay clickable).
     show_external_source_link: bool = True
+    # Native Telegram polls (1-2 per Kyiv day on top showbiz stories to boost ERR).
+    daily_polls_cap: int = Field(default=0, ge=0, le=5)
+    poll_min_interval_hours: int = Field(default=5, ge=1)
     # Public channel username (without @) for the "share" button under each post; empty = no button.
     share_button_channel: str = ""
     delayed_publish_seconds: int = Field(default=300, ge=0)
