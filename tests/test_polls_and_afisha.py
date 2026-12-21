@@ -230,3 +230,49 @@ def test_telegram_branded_cover_renders_single_1080x1350_jpeg(tmp_path: Path, mo
     assert img.size == (1080, 1350)
 
 
+def test_ig_analytics_ranks_posts_and_builds_feedback_context(tmp_path: Path) -> None:
+    from app.services.ig_analytics import PERFORMANCE_CONTEXT_KEY, analyze_posts_payload, load_performance_context
+
+    account = {"username": "zirkiua", "followers_count": 420, "follows_count": 12, "media_count": 30}
+    raw_posts = [
+        {
+            "id": "m1",
+            "caption": "Анна Трінчер їде у тур Варшава\n\n#концерти #АннаТрінчер",
+            "media_type": "IMAGE",
+            "timestamp": "2026-12-19T18:00:00+0000",
+            "permalink": "https://instagram.com/p/1/",
+            "like_count": 85,
+            "comments_count": 12,
+            "shares": 24,
+            "saved": 19,
+            "reach": 2400,
+        },
+        {
+            "id": "m2",
+            "caption": "Олександр Педан показав ялинку\n\n#лайфстайл",
+            "media_type": "IMAGE",
+            "timestamp": "2026-12-19T08:00:00+0000",
+            "permalink": "https://instagram.com/p/2/",
+            "like_count": 4,
+            "comments_count": 0,
+            "shares": 0,
+            "saved": 0,
+            "reach": 90,
+        },
+    ]
+    report = analyze_posts_payload(account, raw_posts)
+    assert report["totals"]["likes"] == 89
+    assert report["totals"]["shares"] == 24
+    assert report["top_posts"][0]["id"] == "m1"
+    assert "Anna Trincher" in report["boost_entities"]
+    assert "Анна Трінчер" in report["prompt_context"]
+
+    db = Database(tmp_path / "analytics.db")
+    db.migrate()
+    db.save_channel_settings(report, key=PERFORMANCE_CONTEXT_KEY)
+    loaded = load_performance_context(db)
+    assert loaded["account"]["followers"] == 420
+    assert "Anna Trincher" in loaded["boost_entities"]
+
+
+

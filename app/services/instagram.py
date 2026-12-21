@@ -29,6 +29,7 @@ from app.config import Settings
 from app.constants import DEFAULT_TRACKED_ENTITIES
 from app.db import Database
 from app.models import NormalizedItem
+from app.services.ig_analytics import load_performance_context
 from app.services.instagram_cards import (
     ViralCardSpec,
     clean_card_body,
@@ -411,6 +412,17 @@ class InstagramMirror:
                 kwargs["base_url"] = llm_base_url
             client = OpenAI(**kwargs)
             stars_str = ", ".join(ENTITY_UK_LABELS.get(e, e) for e in (item.matched_entities or [])) or fallback_spec.entity_label
+            perf_ctx = load_performance_context(self.db)
+            perf_hint = str(perf_ctx.get("prompt_context") or "").strip()
+            user_content = (
+                f"Зірки: {stars_str}\n"
+                f"Категорія: {item.category}\n"
+                f"Заголовок джерела: {item.title}\n"
+                f"Факти: {(item.raw_snippet or '')[:900]}\n"
+                f"Чернетка поста: {strip_emojis(telegram_text)[:700]}"
+            )
+            if perf_hint:
+                user_content += f"\nАналітика попередніх постів (що найкраще заходить аудиторії): {perf_hint}"
             resp = client.chat.completions.create(
                 model=llm_model or "gpt-4o-mini",
                 temperature=0.6,
@@ -431,13 +443,7 @@ class InstagramMirror:
                     },
                     {
                         "role": "user",
-                        "content": (
-                            f"Зірки: {stars_str}\n"
-                            f"Категорія: {item.category}\n"
-                            f"Заголовок джерела: {item.title}\n"
-                            f"Факти: {(item.raw_snippet or '')[:900]}\n"
-                            f"Чернетка поста: {strip_emojis(telegram_text)[:700]}"
-                        ),
+                        "content": user_content,
                     },
                 ],
             )
@@ -531,6 +537,9 @@ class InstagramMirror:
             raw_image = self._download(image_url) if image_url else None
             fmt = (self.settings.instagram_format or "carousel").strip().lower()
             v_score = instagram_virality_score(item)
+            boost_entities = set(load_performance_context(self.db).get("boost_entities") or [])
+            if boost_entities and boost_entities.intersection(item.matched_entities or []):
+                v_score = min(v_score + 10, 100)
             if fmt == "auto":
                 effective_fmt = "reels" if (video_url_src or v_score >= 80) else "carousel"
             else:

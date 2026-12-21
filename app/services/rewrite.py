@@ -102,6 +102,8 @@ class RewriteService:
         self.base_url = (base_url or "").strip()
         # Texts of the latest published posts (set by the runner): keeps closing questions from repeating.
         self.recent_texts: list[str] = []
+        # Learned audience performance context (likes/shares/saves from Instagram/Telegram analytics).
+        self.performance_hint: str = ""
 
     def _is_ukraine_news(self, item: NormalizedItem) -> bool:
         return self.content_scope == "ukraine_news"
@@ -147,6 +149,8 @@ class RewriteService:
                     format=stars_editorial.detect_format(item),
                     recent_questions="; ".join(self._recent_questions()) or "немає",
                 )
+                if self.performance_hint:
+                    user_prompt += f"\n\nКонтекст аналітики попередніх постів каналу (врахуй при подачі та заголовку):\n{self.performance_hint}"
             elif item.matched_entities:
                 system_prompt = STARS_JSON_SYSTEM_PROMPT
                 user_prompt = (

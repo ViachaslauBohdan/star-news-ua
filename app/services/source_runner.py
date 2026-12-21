@@ -16,6 +16,7 @@ from app.models import ItemStatus, RawItem
 from app.services.dedup import DedupService
 from app.services.digest import DigestService
 from app.services.extractor import Extractor
+from app.services.ig_analytics import load_performance_context
 from app.services.monetization import MonetizationService
 from app.services.publisher import Publisher
 from app.services.relevance import RelevanceEngine, is_radio_or_live_performance, is_russian_article, ticket_has_event_date
@@ -616,6 +617,9 @@ class SourceRunner:
             await self._instagram_quiet_hours_post(stats, published_urls, published_sim_keys, fuzzy_limit)
 
         p1_names = {e.name for e in self.db.get_tracked_entities() if e.priority == "P1"}
+        perf_ctx = load_performance_context(self.db)
+        perf_boost_entities = set(perf_ctx.get("boost_entities") or [])
+        self.rewriter.performance_hint = str(perf_ctx.get("prompt_context") or "").strip()
         attempted = 0
         while True:
             if max_items is not None and attempted >= max_items:
@@ -640,6 +644,7 @@ class SourceRunner:
                     )
                     else 0,
                     1 if p1_names.intersection(pair[1].matched_entities or []) else 0,
+                    1 if perf_boost_entities.intersection(pair[1].matched_entities or []) else 0,
                     (pair[1].published_at or datetime.min.replace(tzinfo=UTC)).astimezone(UTC)
                     if pair[1].published_at
                     else datetime.min.replace(tzinfo=UTC),

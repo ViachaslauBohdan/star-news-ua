@@ -12,6 +12,7 @@ from app.db import Database
 from app.logging_config import configure_logging
 from app.services.analytics import AnalyticsService
 from app.services.digest import DigestService
+from app.services.ig_analytics import InstagramAnalyticsService
 from app.services.instagram import InstagramMirror
 from app.services.monetization import MonetizationService
 from app.services.source_runner import SourceRunner, run_forever
@@ -31,6 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
             "publish-ready",
             "publish-digest",
             "publish-concert-afisha",
+            "sync-ig-analytics",
             "ad-lifecycle",
             "ad-add",
             "ad-list",
@@ -165,6 +167,10 @@ async def async_main() -> None:
             return
         if args.command == "publish-concert-afisha":
             result = await DigestService(settings, db).publish_concert_afisha(force=args.force, days=args.days)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return
+        if args.command == "sync-ig-analytics":
+            result = await asyncio.to_thread(InstagramAnalyticsService(settings, db).collect_and_save, limit=args.limit)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return
         if args.command == "run":

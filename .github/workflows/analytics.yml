@@ -1,0 +1,42 @@
+name: Instagram & Audience Analytics Sync
+
+on:
+  schedule:
+    # Daily at 06:00 UTC (08:00 Kyiv) to refresh performance context for the day's posts
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Number of recent Instagram posts to analyze (max 50)"
+        required: false
+        default: "40"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sync-analytics:
+    name: Sync Instagram likes, shares, saves & feed into post context
+    runs-on: ubuntu-latest
+    environment: "ua stars"
+    timeout-minutes: 5
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHANNEL_ID: "@uastarsnews"
+      DATABASE_URL: ${{ secrets.DATABASE_URL_STARS }}
+      INSTAGRAM_ENABLED: "true"
+      INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_STARS_USER_ID }}
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_STARS_ACCESS_TOKEN }}
+      APP_PROFILE: stars
+      CONTENT_SCOPE: stars
+      LIMIT: ${{ inputs.limit || '40' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Collect IG metrics and update DB performance context
+        run: python -m app.main sync-ig-analytics --limit "$LIMIT"
