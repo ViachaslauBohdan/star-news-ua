@@ -50,15 +50,15 @@ GRAPH_VERSION = "v21.0"
 CAPTION_LIMIT = 2200
 # Instagram finds posts by hashtags (Telegram has no feed): broad Ukrainian showbiz tags after the post's own.
 DISCOVERY_HASHTAGS = ["#зіркиua", "#українськізірки", "#шоубізнес", "#новинишоубізнесу", "#плітки"]
-TELEGRAM_CTA = "⚡ Головні зіркові новини швидше за ЗМІ — у нашому Telegram @uastarsnews (лінк у шапці профілю) 👆"
+TELEGRAM_CTA = "⚡ Підписуйся на @zirkiua та наш Telegram @uastarsnews (лінк у шапці) — головні зіркові новини швидше за ЗМІ 👆"
 
 
 def telegram_funnel_cta(item: NormalizedItem) -> str:
-    """Category-specific Instagram -> Telegram conversion CTA pointing to @uastarsnews."""
+    """Category-specific Instagram follow + Telegram conversion CTA."""
     if item.category == "concerts" or "source_kind=ticket" in (item.raw_body or ""):
-        return "🎟 Усі ціни та прямі посилання на квитки — у нашому Telegram @uastarsnews (лінк у шапці профілю) 👆"
+        return "🎟 Підписуйся на @zirkiua! Усі ціни та прямі посилання на квитки — у нашому Telegram @uastarsnews (лінк у шапці) 👆"
     if extract_item_video_url(item) or (item.source_name or "").endswith(("Telegram", "Discovery", "Social")):
-        return "⚡ Повне відео, кружечки зірок та інсайди швидше за ЗМІ — у Telegram @uastarsnews (лінк у шапці) 👆"
+        return "⚡ Підписуйся на @zirkiua! Повне відео, кружечки зірок та інсайди швидше за ЗМІ — у Telegram @uastarsnews 👆"
     return TELEGRAM_CTA
 MIN_RATIO, MAX_RATIO = 4 / 5, 1.91  # width / height allowed for feed photos
 TARGET_WIDTH = 1080
@@ -542,6 +542,8 @@ class InstagramMirror:
                 v_score = min(v_score + 10, 100)
             if fmt == "auto":
                 effective_fmt = "reels" if (video_url_src or v_score >= 80) else "carousel"
+            elif fmt == "card_reels":
+                effective_fmt = "reels" if (video_url_src or v_score >= 76) else "card"
             else:
                 effective_fmt = fmt
             handles = matched_star_handles(item)
@@ -580,7 +582,13 @@ class InstagramMirror:
                     except Exception as reel_exc:
                         log.warning("instagram_reel_fallback_to_carousel", item_id=item_id, error=str(reel_exc)[:250])
                         media_id = ""
-                if not media_id and effective_fmt == "card" and raw_image:
+                if not media_id and effective_fmt in {"card", "card_reels"} and raw_image:
+                    card_jpeg = render_cover_card(raw_image, spec, total_slides=1)
+                    public_url = self._host_media(item_id, card_jpeg, suffix="jpg")
+                    media_id = self._publish_single(public_url, caption, handles=handles)
+                    used_fmt = "card"
+                elif not media_id and fmt == "card_reels" and raw_image:
+                    # Reel fallback in card_reels mode stays a single clean cover card (no multi-slide carousel).
                     card_jpeg = render_cover_card(raw_image, spec, total_slides=1)
                     public_url = self._host_media(item_id, card_jpeg, suffix="jpg")
                     media_id = self._publish_single(public_url, caption, handles=handles)
