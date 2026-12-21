@@ -34,14 +34,14 @@ def test_caption_is_plain_text_with_source_and_hashtags_last() -> None:
     assert caption == (
         "Оля Полякова розповіла, як познайомилася з новим коханим\n\n"
         "Співачка зізналася, що роман почався на зйомках & кліпу.\n\n"
-        "⚡ Підписуйся на @zirkiua та наш Telegram @uastarsnews (лінк у шапці) — головні зіркові новини швидше за ЗМІ 👆\n\n"
+        "⚡ Не підписався — дізнаєшся про головні скандали й інсайди останнім. Підписуйся на @zirkiua та наш Telegram @uastarsnews (лінк у шапці) 👆\n\n"
         "#стосунки #зіркиua #українськізірки #шоубізнес #новинишоубізнесу #плітки"
     )
     concert_item = NormalizedItem(
         source_name="Concert.ua", title="t", url="https://concert.ua/x", canonical_url="https://concert.ua/x",
         raw_body="source_kind=ticket", fingerprint="f2", similarity_key="t2", category="concerts",
     )
-    assert "Усі ціни та прямі посилання на квитки" in instagram_caption(TG_TEXT, concert_item)
+    assert "Квитки розлітаються за години" in instagram_caption(TG_TEXT, concert_item)
 
 
 def test_image_is_converted_to_instagram_safe_jpeg() -> None:

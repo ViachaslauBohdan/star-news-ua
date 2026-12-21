@@ -57,7 +57,9 @@ class TelegramFormatter:
             body = [body[0].splitlines()[0]] if body else []
         elif self.post_format == "short":
             body = []
-        out = [blocks[0], *body, *footer]
+        headline = _capitalize_block_start(blocks[0])
+        body = [_capitalize_block_start(b) for b in body]
+        out = [headline, *body, *footer]
         if self.category_hashtags is None:
             out.extend(hashtag_blocks)
         elif self.category_hashtags:
@@ -102,8 +104,39 @@ _SOURCE_PREFIX_RE = re.compile(
 
 
 def _strip_external_source_anchor(block: str) -> str:
-    """Remove external source credit completely so only the channel's own brand remains."""
-    return _SOURCE_PREFIX_RE.sub("", block).strip()
+    """Remove external source credit completely and append subtle FOMO brand sign-off."""
+    cleaned = _SOURCE_PREFIX_RE.sub("", block).strip()
+    if cleaned and "t.me/uastarsnews" in cleaned.casefold() and "підпишись" not in cleaned.casefold():
+        return f"{cleaned} · підпишись, щоб дізнаватися першим"
+    return cleaned
+
+
+_LEADING_NON_TEXT_RE = re.compile(
+    r"^(?P<prefix>(?:<[^>]+>|[\s▪️•—–\-«\"„'()]+|[\U0001F300-\U0001FAFF\U00002600-\U000027BF\uFE0F\u200D])+)?(?P<first>[a-zа-яіїєґ])",
+    re.UNICODE,
+)
+
+
+def _capitalize_block_start(block: str) -> str:
+    """Ensure every line in a post block begins with a capital letter (skipping tags, handles, URLs)."""
+    if not block:
+        return block
+    out_lines: list[str] = []
+    for line in block.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith(("#", "@", "http://", "https://")):
+            out_lines.append(line)
+            continue
+        m = _LEADING_NON_TEXT_RE.match(line)
+        if m:
+            prefix = m.group("prefix") or ""
+            first = m.group("first")
+            rest = line[m.end() :]
+            # Do not alter brand tokens like iPhone / eBilet / iOS or URLs
+            if not (first == "i" and rest[:1].isupper()) and not rest.startswith(("ttp://", "ttps://")):
+                line = f"{prefix}{first.upper()}{rest}"
+        out_lines.append(line)
+    return "\n".join(out_lines)
 
 
 def _is_read_more_boilerplate(block: str) -> bool:

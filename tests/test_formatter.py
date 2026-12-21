@@ -139,6 +139,37 @@ def test_formatter_hides_outbound_news_link_when_disabled_but_keeps_tickets() ->
     assert "https://tsn.ua/glamur/tina-1" not in news_out
     assert "Джерело" not in news_out
     assert "TSN Glamur" not in news_out
+    assert "підпишись, щоб дізнаватися першим" in news_out
     assert "https://t.me/uastarsnews" in news_out
     assert 'href="https://concert.ua/uk/event/anna-trincher"' in ticket_out
+
+
+def test_formatter_capitalizes_lowercase_headline_and_body_starts() -> None:
+    item = NormalizedItem(
+        source_name="Oboz Show",
+        title="Тарас Цимбалюк відзначив 37-річчя",
+        url="https://oboz.ua/1",
+        canonical_url="https://oboz.ua/1",
+        matched_entities=["Taras Tsymbaliuk"],
+        category="social",
+        fingerprint="fp-cap",
+        similarity_key="tsymbaliuk",
+    )
+    rewrite = RewriteResult(
+        hook="тарас Цимбалюк показав торт",
+        text=(
+            "<b>тарас Цимбалюк показав торт</b>\n\n"
+            "опублікувавши зухвале відео з холодильником і свічкою.\n\n"
+            "<i>як вам такий образ?</i>\n\n"
+            '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>\n\n'
+            "#шоубіз"
+        ),
+        short_title="Тарас",
+        hashtags=[],
+    )
+    out = TelegramFormatter(content_scope="stars", show_external_source_link=False).format_post(item, rewrite)
+    assert "<b>Тарас Цимбалюк показав торт</b>" in out
+    assert "\n\nОпублікувавши зухвале відео з холодильником і свічкою." in out
+    assert "<i>Як вам такий образ?</i>" in out
+
 

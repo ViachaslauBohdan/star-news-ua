@@ -50,15 +50,15 @@ GRAPH_VERSION = "v21.0"
 CAPTION_LIMIT = 2200
 # Instagram finds posts by hashtags (Telegram has no feed): broad Ukrainian showbiz tags after the post's own.
 DISCOVERY_HASHTAGS = ["#зіркиua", "#українськізірки", "#шоубізнес", "#новинишоубізнесу", "#плітки"]
-TELEGRAM_CTA = "⚡ Підписуйся на @zirkiua та наш Telegram @uastarsnews (лінк у шапці) — головні зіркові новини швидше за ЗМІ 👆"
+TELEGRAM_CTA = "⚡ Не підписався — дізнаєшся про головні скандали й інсайди останнім. Підписуйся на @zirkiua та наш Telegram @uastarsnews (лінк у шапці) 👆"
 
 
 def telegram_funnel_cta(item: NormalizedItem) -> str:
-    """Category-specific Instagram follow + Telegram conversion CTA."""
+    """Category-specific Instagram FOMO follow + Telegram conversion CTA."""
     if item.category == "concerts" or "source_kind=ticket" in (item.raw_body or ""):
-        return "🎟 Підписуйся на @zirkiua! Усі ціни та прямі посилання на квитки — у нашому Telegram @uastarsnews (лінк у шапці) 👆"
+        return "🎟 Квитки розлітаються за години — не пропусти свій! Підписуйся на @zirkiua, а всі ціни й прямі посилання на квитки вже в Telegram @uastarsnews 👆"
     if extract_item_video_url(item) or (item.source_name or "").endswith(("Telegram", "Discovery", "Social")):
-        return "⚡ Підписуйся на @zirkiua! Повне відео, кружечки зірок та інсайди швидше за ЗМІ — у Telegram @uastarsnews 👆"
+        return "🔥 Поки інші тільки пишуть новину, наші підписники вже бачили повне відео. Підписуйся на @zirkiua та Telegram @uastarsnews (лінк у шапці) 👆"
     return TELEGRAM_CTA
 MIN_RATIO, MAX_RATIO = 4 / 5, 1.91  # width / height allowed for feed photos
 TARGET_WIDTH = 1080

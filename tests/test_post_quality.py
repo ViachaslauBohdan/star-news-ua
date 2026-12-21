@@ -489,7 +489,7 @@ def test_stars_post_strips_duplicate_leading_emoji_and_dangling_tail() -> None:
     post = render_stars(item)
 
     assert "👀👀" not in post
-    assert post.startswith("😳 <b>Леся Нікітюк:")
+    assert post.startswith("😳 <b>Леся Нікітюк показала сукню")
     assert "(фото)" not in post
     assert "▪️" in post
 

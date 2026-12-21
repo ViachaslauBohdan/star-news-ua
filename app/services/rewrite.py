@@ -640,15 +640,13 @@ class RewriteService:
         return blocks
 
     def _star_html_headline(self, entity: str, event: str, category: str) -> str:
+        clean_event = (event or "").strip()
         if category == "scandal":
-            return f"Скандал навколо {entity}: {event}"
-        if category == "relationships":
-            return f"{entity}: {event}"
-        if category == "money":
-            return f"{entity}: {event}"
-        if category == "concerts":
-            return f"{entity}: {event}"
-        return f"{entity}: {event}"
+            return f"Скандал навколо {entity}: {clean_event}"
+        # If event begins with a lowercase verb/clause ("прокоментувала чутки..."), join naturally without a colon.
+        if clean_event and clean_event[0].islower():
+            return f"{entity} {clean_event}"
+        return f"{entity}: {clean_event}"
 
     def _star_compact_body(
         self,
@@ -664,7 +662,7 @@ class RewriteService:
                 continue
             if self._word_overlap_ratio(line, event) >= 0.55:
                 continue
-            return self._drop_trailing_period(truncate(line, 165))
+            return self._drop_trailing_period(self._truncate_complete_sentence(line, 240))
         if category == "concerts":
             concert_line = self._concert_compact_body(event)
             if concert_line:
@@ -812,13 +810,32 @@ class RewriteService:
             if for_ukraine_news:
                 return [self._ensure_sentence(self._truncate_complete_sentence(title, 115))][:max_lines]
             return ["Є короткий опис події без додаткових деталей."][:max_lines]
+        dangling_end_re = re.compile(
+            r"(?:,\s*|\s+)(наголосивши|зазначивши|додавши|повідомивши|розповівши|сказавши|заявивши|"
+            r"підкресливши|пояснивши|зізнавшись|що|яка|який|яке|які|але|проте|та|і|й|також|про|для|через)\s*$",
+            re.IGNORECASE,
+        )
         sentences = self._sentences(body)
         facts: list[str] = []
         for sentence in sentences:
+            raw_clean = sentence.strip(" .—-:|\n\t")
             cleaned = self._strip_title_repetition(sentence, title).strip(" .—-:|\n\t")
             if not cleaned or cleaned.casefold() == title.casefold():
                 continue
-            clipped = self._truncate_complete_sentence(cleaned, 115) if for_ukraine_news else truncate(cleaned, 115)
+            # If stripping title repetition left a lowercase participle fragment ("опублікувавши..."), keep full sentence.
+            if cleaned[0].islower() and raw_clean and raw_clean[0].isupper() and self._word_overlap_ratio(raw_clean, title) < 0.8:
+                cleaned = raw_clean
+            if for_ukraine_news:
+                clipped = self._truncate_complete_sentence(cleaned, 115)
+            elif for_stars:
+                clipped = self._truncate_complete_sentence(cleaned, 260)
+            else:
+                clipped = truncate(cleaned, 180)
+            clipped = dangling_end_re.sub("", clipped).rstrip(" ,;:-–—…")
+            if not clipped or len(clipped) < 18:
+                continue
+            if clipped[0].islower():
+                clipped = clipped[0].upper() + clipped[1:]
             facts.append(self._ensure_sentence(clipped))
             if len(facts) >= max_lines:
                 break

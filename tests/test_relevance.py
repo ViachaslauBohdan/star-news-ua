@@ -257,7 +257,7 @@ def test_formatter_strips_emoji_icons_by_default() -> None:
 
     item = NormalizedItem(source_name="x", title="t", url="https://e.com", canonical_url="https://e.com", fingerprint="f", similarity_key="t")
     rewrite = RewriteResult(hook="h", text="💔 <b>Заголовок</b>\n\n▪️ факт\n\n#стосунки", short_title="t", hashtags=[])
-    assert TelegramFormatter("stars").format_post(item, rewrite) == "<b>Заголовок</b>\n\nфакт\n\n#стосунки"
+    assert TelegramFormatter("stars").format_post(item, rewrite) == "<b>Заголовок</b>\n\nФакт\n\n#стосунки"
     assert "💔" in TelegramFormatter("stars", post_emojis=True).format_post(item, rewrite)
 
 
@@ -277,8 +277,8 @@ def test_formatter_layouts_and_category_hashtag() -> None:
     detailed = TelegramFormatter("stars", post_format="detailed", category_hashtags=True).format_post(item, rewrite)
     standard = TelegramFormatter("stars", post_format="standard", category_hashtags=True).format_post(item, rewrite)
     short = TelegramFormatter("stars", post_format="short", category_hashtags=False).format_post(item, rewrite)
-    assert "цитата" in detailed and detailed.splitlines()[-1].startswith("#стосунки") and "#старий" not in detailed
-    assert "факт один" in standard and "факт два" not in standard and "цитата" not in standard
+    assert "Цитата" in detailed and detailed.splitlines()[-1].startswith("#стосунки") and "#старий" not in detailed
+    assert "Факт один" in standard and "Факт два" not in standard and "Цитата" not in standard
     assert short.startswith("<b>Заголовок</b>\n\nБільше в джерелі") and "#" not in short.split("</a></b>")[-1]
 
 
