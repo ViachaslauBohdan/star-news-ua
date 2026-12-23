@@ -609,7 +609,13 @@ class RewriteService:
             item.raw_body,
             max_lines=2,
         )
-        details = [d for d in details if not self._is_generic_star_line(d)]
+        details = [
+            d
+            for d in details
+            if not self._is_generic_star_line(d)
+            and self._word_overlap_ratio(d, headline) < 0.55
+            and d.casefold().rstrip(".!?") not in headline.casefold()
+        ]
         quote = _extract_quote(f"{item.raw_snippet or ''} {item.raw_body or ''}")
 
         blocks: list[str] = []
@@ -867,6 +873,7 @@ class RewriteService:
 
     def _star_event(self, item: NormalizedItem, entity: str) -> str:
         title = _clean_source_headline(self._clean_headline(item.title))
+        title = re.sub(r"\s*:?\s+у\s+Telegram\s*:\s*", ": ", title, flags=re.IGNORECASE)
         event = self._strip_leading_date(title)
         event = self._remove_entity_prefix(event, entity)
         event = event.strip(" .—-:|")
@@ -876,7 +883,13 @@ class RewriteService:
                 event = self._remove_entity_prefix(fl[0], entity).strip(" .—-:|")
         if self._is_ticket_listing(item) or item.category == "concerts":
             return truncate(event or "нова подія у шоу-бізнесі", 92)
-        return _headline_candidate(event or "нова подія у шоу-бізнесі", 92) or truncate(event or "нова подія у шоу-бізнесі", 92)
+        candidate = _headline_candidate(event or "нова подія у шоу-бізнесі", 92) or truncate(event or "нова подія у шоу-бізнесі", 92)
+        # Never leave a dangling single pronoun/word at the end of a headline ("...любов! Я", "...Кожна гривня це").
+        sent_match = re.match(r"^(.{20,92}?[.!?])(?:\s+\S{1,12})?$", candidate)
+        if sent_match:
+            candidate = sent_match.group(1).strip()
+        candidate = re.sub(r"(?:,\s*|\s+)(я|це|ми|ти|він|вона|вони|що|та|і|й|але)\s*$", "", candidate, flags=re.IGNORECASE).strip(" ,:;-–—")
+        return candidate or "нова подія у шоу-бізнесі"
 
     def _word_overlap_ratio(self, a: str, b: str) -> float:
         wa = set(re.findall(r"[\w''-]+", a.casefold()))

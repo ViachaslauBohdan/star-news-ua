@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     telegram_admin_chat_id: str = ""
     openai_api_key: str = ""
     aistudio_api_key: str = ""
-    aistudio_model: str = "gemini-2.5-flash"
+    aistudio_model: str = "gemini-3.5-flash-lite"
     llm_provider: str = "auto"
 
     app_language: str = "uk"

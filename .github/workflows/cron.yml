@@ -45,7 +45,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       AISTUDIO_API_KEY: ${{ secrets.AISTUDIO_API_KEY }}
-      AISTUDIO_MODEL: ${{ vars.AISTUDIO_MODEL || 'gemini-2.5-flash' }}
+      AISTUDIO_MODEL: ${{ vars.AISTUDIO_MODEL || 'gemini-3.5-flash-lite' }}
       LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'aistudio' }}
       OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
@@ -110,7 +110,7 @@ jobs:
       DATABASE_URL: ${{ secrets.SUPABASE_NEWS_DATABASE_URL }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       AISTUDIO_API_KEY: ${{ secrets.AISTUDIO_API_KEY }}
-      AISTUDIO_MODEL: ${{ vars.AISTUDIO_MODEL || 'gemini-2.5-flash' }}
+      AISTUDIO_MODEL: ${{ vars.AISTUDIO_MODEL || 'gemini-3.5-flash-lite' }}
       LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'aistudio' }}
       OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}

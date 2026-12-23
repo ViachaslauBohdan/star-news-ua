@@ -249,7 +249,7 @@ def test_aistudio_api_key_resolution():
     key, base_url, model = s_gemini.resolve_llm_config()
     assert key == "AIza_test_key"
     assert base_url == AISTUDIO_OPENAI_BASE_URL
-    assert model == "gemini-2.5-flash"
+    assert model == "gemini-3.5-flash-lite"
 
     s_openai = Settings(openai_api_key="sk-test", aistudio_api_key="AIza_test_key", openai_base_url="")
     key2, base_url2, model2 = s_openai.resolve_llm_config()
@@ -266,4 +266,4 @@ def test_aistudio_api_key_resolution():
     key3, base_url3, model3 = s_forced.resolve_llm_config()
     assert key3 == "AIza_test_key"
     assert base_url3 == AISTUDIO_OPENAI_BASE_URL
-    assert model3 == "gemini-2.5-flash"
+    assert model3 == "gemini-3.5-flash-lite"

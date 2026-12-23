@@ -275,4 +275,46 @@ def test_ig_analytics_ranks_posts_and_builds_feedback_context(tmp_path: Path) ->
     assert "Anna Trincher" in loaded["boost_entities"]
 
 
+def test_melovin_charity_post_avoids_relationships_cringe_and_truncation() -> None:
+    from app.models import RawItem, TrackedEntity
+    from app.services.instagram_cards import clean_card_headline
+    from app.services.relevance import RelevanceEngine
+    from app.services.rewrite import RewriteService
+
+    entities = [TrackedEntity(name="MÉLOVIN", aliases=["MELOVIN", "Меловін"], category="singer", priority="P1")]
+    engine = RelevanceEngine(entities, threshold=60, content_scope="stars")
+    raw = RawItem(
+        source_name="MELOVIN Telegram",
+        source_url="https://t.me/s/bighousemelovinators",
+        title="MÉLOVIN у Telegram: Величезне ДЯКУЮ кожній людині що надсилає свої донати. Кожна гривня це любов! Я",
+        url="https://t.me/bighousemelovinators/5842",
+        snippet="Величезне ДЯКУЮ кожній людині що надсилає свої донати. Кожна гривня це любов! Збір триває для підтримки підрозділу.",
+        published_at=datetime.now(UTC),
+    )
+    rel = engine.analyze(raw)
+    assert rel.category == "charity"
+
+    cover = clean_card_headline(raw.title)
+    assert "у Telegram:" not in cover
+    assert not cover.endswith(" це") and not cover.endswith(" Я")
+
+    item = NormalizedItem(
+        source_name=raw.source_name,
+        title=raw.title,
+        url=raw.url,
+        canonical_url=raw.url,
+        raw_snippet=raw.snippet,
+        matched_entities=["MÉLOVIN"],
+        category=rel.category,
+        fingerprint="mel-1",
+        similarity_key="melovin donate",
+    )
+    post = RewriteService(language="uk", content_scope="stars").rewrite(item).text
+    assert "#благодійність" in post
+    assert "#стосунки" not in post
+    assert "піар-хід" not in post
+    assert "любов! Я</b>" not in post
+
+
+
 

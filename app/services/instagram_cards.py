@@ -130,6 +130,8 @@ def clean_card_headline(raw: str, max_words: int = 14, entity_label: str = "") -
     """Clean truncated or noisy RSS titles into a crisp, complete cover headline."""
     text = re.sub(r"<[^>]+>", "", raw or "").strip()
     text = re.sub(r"\s+", " ", text)
+    # Remove raw parser prefixes like "MÉLOVIN у Telegram: ..." or "Тіна Кароль: у Telegram: ..."
+    text = re.sub(r"\s*:?\s+у\s+Telegram\s*:\s*", ": ", text, flags=re.IGNORECASE)
     text = strip_entity_prefix(text, entity_label=entity_label)
     text = re.sub(r"\s*[—–-]\s*(як\s+відреагували.*|що\s+відомо.*|фото|відео)\s*$", "", text, flags=re.IGNORECASE)
     text = text.rstrip(" .…,:;-–—")
@@ -137,6 +139,7 @@ def clean_card_headline(raw: str, max_words: int = 14, entity_label: str = "") -
     dangling = {
         "що", "як", "та", "і", "й", "або", "але", "про", "на", "у", "в", "з", "із", "зі", "до", "від", "за", "таке",
         "чи", "хто", "де", "коли", "чому", "який", "яка", "яке", "які", "несподіване",
+        "це", "я", "ми", "ти", "він", "вона", "вони", "їх", "його", "її", "свій", "своя", "своє", "свої",
     }
     truncated_verbs = {
         "розкрив", "розкрила", "розповів", "розповіла", "пояснив", "пояснила",
@@ -147,19 +150,30 @@ def clean_card_headline(raw: str, max_words: int = 14, entity_label: str = "") -
     was_truncated = False
 
     if len(words) > max_words:
-        for sep in (": ", " — ", " – "):
-            if sep in text:
-                first_clause = text.split(sep, 1)[0].strip().rstrip(" .…,:;-–—")
-                clause_words = first_clause.split()
-                if 5 <= len(clause_words) <= max_words:
-                    words = clause_words
-                    break
+        # First prefer ending cleanly on a complete sentence boundary (. ! ?)
+        sent_match = re.match(r"^(.+?[.!?])(?:\s+|$)", text)
+        if sent_match:
+            first_sent = sent_match.group(1).strip().rstrip(" .…,:;-–—")
+            sent_words = first_sent.split()
+            if 4 <= len(sent_words) <= max_words:
+                words = sent_words
+            else:
+                words = words[:max_words]
+                was_truncated = True
         else:
-            words = words[:max_words]
-            was_truncated = True
+            for sep in (": ", " — ", " – "):
+                if sep in text:
+                    first_clause = text.split(sep, 1)[0].strip().rstrip(" .…,:;-–—")
+                    clause_words = first_clause.split()
+                    if 5 <= len(clause_words) <= max_words:
+                        words = clause_words
+                        break
+            else:
+                words = words[:max_words]
+                was_truncated = True
 
     allowed_dangling = dangling | (truncated_verbs if was_truncated else set())
-    while len(words) > 4 and words[-1].casefold().strip("«»\"':;,.") in allowed_dangling:
+    while len(words) > 4 and words[-1].casefold().strip("«»\"':;,.!?") in allowed_dangling:
         words.pop()
     cleaned = " ".join(words).strip().rstrip(" ,:;-–—")
     if cleaned.count("«") > cleaned.count("»"):

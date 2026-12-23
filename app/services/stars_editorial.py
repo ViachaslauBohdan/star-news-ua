@@ -13,6 +13,7 @@ DRAMA = "CELEBRITY DRAMA"
 PERSONAL = "PERSONAL LIFE"
 VIRAL = "VIRAL MOMENT"
 MUSIC = "MUSIC & CONCERTS"
+CHARITY = "CHARITY & SUPPORT"
 
 # (min, max) words of the post body, by format.
 WORD_LIMITS = {
@@ -21,9 +22,11 @@ WORD_LIMITS = {
     PERSONAL: (40, 90),
     VIRAL: (40, 90),
     MUSIC: (40, 80),
+    CHARITY: (35, 80),
 }
 
 _BREAKING_WORDS = ("терміново", "помер", "померла", "смерть", "госпіталіз", "дтп", "затрима", "мобілізу", "загину")
+_CHARITY_WORDS = ("донат", "збір", "збори", "благодійн", "волонтер", "на зсу", "для зсу", "на армію", "допомог")
 _MUSIC_WORDS = ("пісн", "трек", "кліп", "альбом", "концерт", "тур ", "гастрол", "квитк", "євробачен", "реліз", "сингл")
 _DRAMA_WORDS = ("конфлікт", "посвар", "звинуват", "скандал", "суд", "розкритикув", "образил", "образила", "хейт", "відповів", "відповіла", "висміял")
 _PERSONAL_WORDS = ("весілл", "розлуч", "вагітн", "дитин", "сина", "доньк", "чоловік", "дружин", "кохан", "роман", "освідч", "заручи", "стосунк", "пара ")
@@ -60,6 +63,12 @@ QUESTIONS = {
         "Це новий хіт сезону чи попередні треки були сильніші?",
         "Додасте в плейлист чи пройшли повз цього релізу?",
     ],
+    CHARITY: [
+        "Підтримуєте такі благодійні збори від українських артистів?",
+        "Хто з українських зірок, на вашу думку, найбільше допомагає зборами?",
+        "Як вам така ініціатива — долучаєтесь до зборів улюблених артистів?",
+        "Які благодійні проєкти українських зірок вас найбільше надихають?",
+    ],
 }
 
 
@@ -76,6 +85,8 @@ def detect_format(item: NormalizedItem) -> str:
     title = " " + normalize_for_match(item.title) + " "
     if item.category == "emergency" or any(w in title for w in _BREAKING_WORDS):
         return BREAKING
+    if item.category == "charity" or any(w in text for w in _CHARITY_WORDS):
+        return CHARITY
     if is_ticket_item(item) or item.category in {"concerts", "releases"}:
         return MUSIC
     if item.category == "scandal" or any(w in title for w in _DRAMA_WORDS):
