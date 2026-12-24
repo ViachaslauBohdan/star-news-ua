@@ -316,5 +316,90 @@ def test_melovin_charity_post_avoids_relationships_cringe_and_truncation() -> No
     assert "любов! Я</b>" not in post
 
 
+def test_panel_settings_media_modes_and_quality_gate(tmp_path: Path) -> None:
+    from app.models import RawItem, TrackedEntity
+    from app.panel_settings import apply_panel_settings
+    from app.services.formatter import TelegramFormatter
+    from app.services.publisher import Publisher
+    from app.services.relevance import RelevanceEngine
+
+    base = Settings(db_path=tmp_path / "panel.db")
+    updated = apply_panel_settings(
+        base,
+        {
+            "telegram_media_mode": "album",
+            "telegram_album_max_photos": 3,
+            "cover_brand_label": "@zirki_ua",
+            "cover_show_badges": True,
+            "show_engagement_question": False,
+            "show_fomo_footer": False,
+            "show_external_source_link": False,
+            "require_proof_photo_for_visual_posts": True,
+            "min_body_chars": 60,
+            "instagram_format": "carousel",
+            "instagram_daily_cap": 3,
+            "daily_polls_cap": 2,
+        },
+    )
+    assert updated.telegram_media_mode == "album"
+    assert updated.telegram_branded_cover is True
+    assert updated.cover_brand_label == "@zirki_ua"
+    assert updated.cover_show_badges is True
+    assert updated.show_engagement_question is False
+    assert updated.show_fomo_footer is False
+    assert updated.require_proof_photo_for_visual_posts is True
+    assert updated.min_body_chars == 60
+    assert updated.instagram_format == "carousel"
+    assert updated.instagram_daily_cap == 3
+    assert updated.daily_polls_cap == 2
+
+    # Ensure 'пісна страва' (Lenten dish) is NOT misclassified as a music release
+    engine = RelevanceEngine(
+        [TrackedEntity(name="Kateryna Osadcha", aliases=["Катерина Осадча"], category="host", priority="P2")],
+        threshold=60,
+        content_scope="stars",
+    )
+    recipe_raw = RawItem(
+        source_name="UKR.NET",
+        source_url="https://ukr.net",
+        title='Катерина Осадча: "Чудова пісна страва до Святвечора"',
+        url="https://example.com/golubci",
+        snippet="Телеведуча поділилася рецептом пісних голубців.",
+    )
+    assert engine.analyze(recipe_raw).category != "releases"
+
+    # Body quality gate blocks empty/too-short posts
+    db = Database(tmp_path / "panel.db")
+    db.migrate()
+    pub = Publisher(updated, db)
+    assert pub._fails_body_quality_gate("<b>Заголовок без тіла</b>\n\n<i>Питання?</i>\n\n<b>UA Stars News</b>\n\n#шоубіз") is True
+    assert pub._fails_body_quality_gate(
+        "<b>Заголовок</b>\n\nДостатньо розгорнутий абзац із конкретними фактами, деталями та прямою цитатою зірки.\n\n<b>UA Stars News</b>"
+    ) is False
+
+    # Formatter respects show_engagement_question=False and strips 'дивіться тут'
+    from app.models import RewriteResult
+    item = NormalizedItem(
+        source_name="Oboz", title="t", url="https://oboz.ua/1", canonical_url="https://oboz.ua/1",
+        category="social", fingerprint="q1", similarity_key="q1",
+    )
+    rw = RewriteResult(
+        hook="Дантес показав фото",
+        text="<b>Дантес показав фото</b>\n\nВова і Настя зробили селфі в ліфті.\n\nЯк вони на ньому виглядають - дивіться тут.\n\n<i>Як вам?</i>\n\nБільше в джерелі: <a href=\"https://oboz.ua/1\">Oboz</a> · <b><a href=\"https://t.me/uastarsnews\">UA Stars News</a></b>",
+        short_title="t",
+        hashtags=[],
+    )
+    out = TelegramFormatter(
+        "stars",
+        show_external_source_link=False,
+        show_engagement_question=False,
+        show_fomo_footer=False,
+    ).format_post(item, rw)
+    assert "дивіться тут" not in out
+    assert "Як вам?" not in out
+    assert "підпишись" not in out
+
+
+
 
 

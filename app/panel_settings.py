@@ -17,13 +17,19 @@ from app.config import Settings
 log = structlog.get_logger()
 
 POST_FORMATS = ("detailed", "standard", "short")
+TELEGRAM_MEDIA_MODES = ("album", "cover", "raw", "none")
+INSTAGRAM_FORMATS = ("carousel", "card_reels", "card", "reels")
 
-# panel key -> (Settings field, coercer)
+# panel key -> (min, max)
 _INT_FIELDS = {
     "min_post_interval_minutes": (0, 24 * 60),
     "urgent_post_interval_minutes": (0, 24 * 60),
     "max_item_age_hours": (1, 72),
     "instagram_min_interval_minutes": (0, 24 * 60),
+    "instagram_daily_cap": (0, 20),
+    "daily_polls_cap": (0, 5),
+    "telegram_album_max_photos": (1, 5),
+    "min_body_chars": (0, 300),
 }
 _BOOL_FIELDS = (
     "post_emojis",
@@ -32,6 +38,11 @@ _BOOL_FIELDS = (
     "quiet_hours_enabled",
     "instagram_enabled",
     "instagram_during_quiet_hours",
+    "show_external_source_link",
+    "show_engagement_question",
+    "show_fomo_footer",
+    "cover_show_badges",
+    "require_proof_photo_for_visual_posts",
 )
 
 
@@ -48,6 +59,14 @@ def apply_panel_settings(settings: Settings, panel: dict[str, Any] | None) -> Se
             update[key] = value
     if panel.get("post_format") in POST_FORMATS:
         update["post_format"] = panel["post_format"]
+    if panel.get("telegram_media_mode") in TELEGRAM_MEDIA_MODES:
+        update["telegram_media_mode"] = panel["telegram_media_mode"]
+        update["telegram_branded_cover"] = panel["telegram_media_mode"] in {"album", "cover"}
+    if panel.get("instagram_format") in INSTAGRAM_FORMATS:
+        update["instagram_format"] = panel["instagram_format"]
+    brand = panel.get("cover_brand_label")
+    if isinstance(brand, str) and 1 <= len(brand.strip()) <= 32:
+        update["cover_brand_label"] = brand.strip()
     if panel.get("paused") is True:
         # Keep scanning, stop sending: queued items simply wait (and expire by freshness).
         update["auto_publish"] = False

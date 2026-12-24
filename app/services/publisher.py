@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import html
+import re
 
 import requests
 import structlog
@@ -10,7 +12,7 @@ from app.db import Database
 from app.models import ItemStatus, NormalizedItem, RewriteResult, TelegramPublishResult
 from app.services.formatter import TelegramFormatter
 from app.services.instagram import ENTITY_UK_LABELS, InstagramMirror
-from app.services.instagram_cards import ViralCardSpec, render_cover_card
+from app.services.instagram_cards import ViralCardSpec, fetch_article_extra_images, render_cover_card
 from app.services.monetization import (
     MonetizationService,
     apply_affiliate_url,
@@ -21,6 +23,11 @@ from app.services.polls import PollService
 from app.telegram.bot_client import TelegramBotClient
 
 log = structlog.get_logger()
+
+_VISUAL_PROMISE_RE = re.compile(
+    r"\b(показала|показав|похизувал|опублікувал|засвітил|поділил\w*\s+фото|рідкісн\w*\s+фото|кадр[иі]?\s+з)\b",
+    re.IGNORECASE,
+)
 
 
 class Publisher:
@@ -33,6 +40,8 @@ class Publisher:
             post_format=settings.post_format,
             category_hashtags=settings.category_hashtags,
             show_external_source_link=settings.show_external_source_link,
+            show_engagement_question=settings.show_engagement_question,
+            show_fomo_footer=settings.show_fomo_footer,
         )
         self.client = TelegramBotClient(settings.telegram_bot_token, dry_run=settings.dry_run)
         self.monetization = MonetizationService(settings, db, client=self.client)
@@ -54,20 +63,58 @@ class Publisher:
         button_label = "🎟 Купити квитки ↗️" if is_ticket else ("Детальніше ↗️" if is_affiliate else "Більше в джерелі ↗️")
 
         target_chat = self._target_chat()
+        if not is_ticket and self._fails_body_quality_gate(text):
+            log.info("post_skipped_short_body_quality_gate", item_id=item_id, title=item.title)
+            self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
+            return TelegramPublishResult(sent=False, dry_run=self.settings.dry_run, text="", chat_id=target_chat)
+
         image_url = self._image_url(item, rewrite)
+        media_mode = self._effective_media_mode()
         photo_bytes: bytes | None = None
-        if self.settings.telegram_branded_cover and image_url and not self.settings.dry_run:
-            photo_bytes = await asyncio.to_thread(self._render_branded_cover_sync, item, rewrite, image_url)
-        try:
-            send_kwargs = dict(
-                source_url=outbound_url,
-                image_url=image_url,
-                button_label=button_label,
-                show_button=show_button,
+        album_media: list[bytes] = []
+
+        if media_mode == "none":
+            image_url = None
+        elif media_mode in {"album", "cover"} and image_url and not self.settings.dry_run:
+            cover_bytes, extra_photos = await asyncio.to_thread(
+                self._prepare_media_sync,
+                item,
+                rewrite,
+                image_url,
+                fetch_extras=(media_mode == "album" and not show_button),
             )
-            if photo_bytes is not None:
-                send_kwargs["photo_bytes"] = photo_bytes
-            result = await self.client.send_message(target_chat, text, **send_kwargs)
+            if (
+                not is_ticket
+                and self.settings.require_proof_photo_for_visual_posts
+                and _VISUAL_PROMISE_RE.search(item.title or "")
+                and not (item.source_name or "").endswith("Telegram")
+                and len(extra_photos) == 0
+            ):
+                log.info("post_skipped_missing_visual_proof", item_id=item_id, title=item.title)
+                self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
+                return TelegramPublishResult(sent=False, dry_run=self.settings.dry_run, text="", chat_id=target_chat)
+            if cover_bytes is not None:
+                photo_bytes = cover_bytes
+                if media_mode == "album" and extra_photos and not show_button:
+                    album_media = [cover_bytes, *extra_photos]
+        try:
+            if len(album_media) >= 2:
+                result = await self.client.send_media_group(
+                    target_chat,
+                    album_media,
+                    text,
+                    source_url=outbound_url,
+                )
+            else:
+                send_kwargs = dict(
+                    source_url=outbound_url,
+                    image_url=image_url,
+                    button_label=button_label,
+                    show_button=show_button,
+                )
+                if photo_bytes is not None:
+                    send_kwargs["photo_bytes"] = photo_bytes
+                result = await self.client.send_message(target_chat, text, **send_kwargs)
         except Exception:
             self.db.mark_item_status(item_id, ItemStatus.FAILED)
             raise
@@ -111,10 +158,39 @@ class Publisher:
             await asyncio.sleep(30)
         await self.monetization.maybe_publish_cross_promo()
 
-    def _render_branded_cover_sync(
-        self, item: NormalizedItem, rewrite: RewriteResult, image_url: str
-    ) -> bytes | None:
-        """Download main photo and overlay a crisp, factual magazine headline (single 1080x1350 card)."""
+    def _effective_media_mode(self) -> str:
+        mode = (self.settings.telegram_media_mode or "").strip().lower()
+        if mode in {"album", "cover", "raw", "none"}:
+            return mode if (mode != "cover" or self.settings.telegram_branded_cover) else "raw"
+        return "cover" if self.settings.telegram_branded_cover else "raw"
+
+    def _fails_body_quality_gate(self, formatted_html: str) -> bool:
+        min_chars = int(self.settings.min_body_chars or 0)
+        if min_chars <= 0:
+            return False
+        blocks = [b.strip() for b in (formatted_html or "").split("\n\n") if b.strip()]
+        if len(blocks) < 2:
+            return True
+        body_parts: list[str] = []
+        for b in blocks[1:]:
+            plain = html.unescape(re.sub(r"<[^>]+>", "", b)).strip()
+            low = plain.casefold()
+            if not plain or plain.startswith("#") or "ua stars news" in low or "topnews ua" in low or "більше в джерелі" in low:
+                continue
+            if b.startswith("<i>") and plain.endswith("?"):
+                continue
+            body_parts.append(plain)
+        return len(" ".join(body_parts).strip()) < min_chars
+
+    def _prepare_media_sync(
+        self,
+        item: NormalizedItem,
+        rewrite: RewriteResult,
+        image_url: str,
+        *,
+        fetch_extras: bool = False,
+    ) -> tuple[bytes | None, list[bytes]]:
+        """Download main photo, render branded cover, and optionally fetch 1–2 real proof photos from article body."""
         try:
             resp = requests.get(
                 image_url,
@@ -124,7 +200,7 @@ class Publisher:
             resp.raise_for_status()
             raw_bytes = resp.content
             if not raw_bytes or len(raw_bytes) < 1024:
-                return None
+                return None, []
             main_ent = item.matched_entities[0] if item.matched_entities else (item.primary_entity or "")
             entity_label = ENTITY_UK_LABELS.get(main_ent, main_ent)
             headline = (rewrite.hook or item.title or "").strip()
@@ -134,11 +210,28 @@ class Publisher:
                 question="",
                 category=item.category or "other",
                 entity_label=entity_label,
+                brand_label=(self.settings.cover_brand_label or "@zirki_ua").strip(),
             )
-            return render_cover_card(raw_bytes, spec, total_slides=1)
+            cover_bytes = render_cover_card(
+                raw_bytes,
+                spec,
+                total_slides=1,
+                show_badges=self.settings.cover_show_badges,
+            )
+            extra_photos: list[bytes] = []
+            if fetch_extras and item.url:
+                max_extra = max(1, int(self.settings.telegram_album_max_photos or 3) - 1)
+                extra_photos = fetch_article_extra_images(item.url, raw_bytes, max_extra=max_extra)
+            return cover_bytes, extra_photos
         except Exception as exc:
             log.warning("telegram_branded_cover_fallback_to_raw", url=image_url, error=str(exc)[:200])
-            return None
+            return None, []
+
+    def _render_branded_cover_sync(
+        self, item: NormalizedItem, rewrite: RewriteResult, image_url: str
+    ) -> bytes | None:
+        cover, _ = self._prepare_media_sync(item, rewrite, image_url, fetch_extras=False)
+        return cover
 
     def _image_url(self, item: NormalizedItem, rewrite: RewriteResult | None = None) -> str | None:
         _ = rewrite  # image_query may be used when a resolver maps query → URL

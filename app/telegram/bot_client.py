@@ -5,7 +5,7 @@ import re
 
 from urllib.parse import urlencode
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TimedOut
 
@@ -182,6 +182,61 @@ class TelegramBotClient:
             return await self._bot.get_chat_member_count(chat_id=chat_id)
         except Exception:
             return None
+
+    async def send_media_group(
+        self,
+        chat_id: str,
+        media_items: list[bytes | str],
+        caption: str,
+        *,
+        source_url: str | None = None,
+    ) -> TelegramPublishResult:
+        """Send a native Telegram photo album (2–5 photos) with HTML caption on the first photo."""
+        clean_items = [m for m in media_items if m][:5]
+        if len(clean_items) < 2:
+            first = clean_items[0] if clean_items else None
+            return await self.send_message(
+                chat_id,
+                caption,
+                source_url=source_url,
+                image_url=first if isinstance(first, str) else None,
+                photo_bytes=first if isinstance(first, (bytes, bytearray)) else None,
+                show_button=False,
+            )
+        if self.dry_run or not self._bot:
+            return TelegramPublishResult(sent=False, dry_run=True, text=caption, chat_id=chat_id)
+        safe_caption = self._photo_caption(caption, source_url)
+        group = [
+            InputMediaPhoto(media=clean_items[0], caption=safe_caption, parse_mode=ParseMode.HTML),
+            *(InputMediaPhoto(media=m) for m in clean_items[1:]),
+        ]
+        try:
+            messages = await self._bot.send_media_group(
+                chat_id=chat_id,
+                media=group,
+                read_timeout=30,
+                write_timeout=30,
+            )
+            first_msg = messages[0] if messages else None
+            return TelegramPublishResult(
+                sent=True,
+                message_id=first_msg.message_id if first_msg else None,
+                chat_id=str(first_msg.chat_id) if first_msg else str(chat_id),
+                dry_run=False,
+                text=caption,
+            )
+        except TimedOut:
+            return TelegramPublishResult(sent=True, message_id=None, chat_id=str(chat_id), dry_run=False, text=caption)
+        except Exception:
+            first = clean_items[0]
+            return await self.send_message(
+                chat_id,
+                caption,
+                source_url=source_url,
+                image_url=first if isinstance(first, str) else None,
+                photo_bytes=first if isinstance(first, (bytes, bytearray)) else None,
+                show_button=False,
+            )
 
     async def send_poll(
         self,

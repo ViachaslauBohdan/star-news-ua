@@ -16,6 +16,8 @@ class TelegramFormatter:
         post_format: str = "detailed",
         category_hashtags: bool | None = None,
         show_external_source_link: bool = True,
+        show_engagement_question: bool = True,
+        show_fomo_footer: bool = True,
     ):
         self.content_scope = content_scope
         self.post_emojis = post_emojis
@@ -23,6 +25,8 @@ class TelegramFormatter:
         # None keeps the template's own hashtag lines untouched (legacy behaviour for tests/tools).
         self.category_hashtags = category_hashtags
         self.show_external_source_link = show_external_source_link
+        self.show_engagement_question = show_engagement_question
+        self.show_fomo_footer = show_fomo_footer
 
     def format_post(self, item: NormalizedItem, rewrite: RewriteResult) -> str:
         text = rewrite.text if self.post_emojis else strip_emojis(rewrite.text)
@@ -45,12 +49,13 @@ class TelegramFormatter:
         blocks = [b for b in blocks if not _is_hashtag_block(b)]
         footer = [b for b in blocks[1:] if _is_footer_block(b)]
         if not self.show_external_source_link and "source_kind=ticket" not in (item.raw_body or ""):
-            footer = [_strip_external_source_anchor(b) for b in footer]
+            footer = [_strip_external_source_anchor(b, show_fomo=self.show_fomo_footer) for b in footer]
         body = [
             b
             for b in blocks[1:]
             if not _is_footer_block(b)
             and not _is_read_more_boilerplate(b)
+            and (self.show_engagement_question or not _is_question_block(b))
             and len(re.sub(r"<[^>]+>", "", b).strip(" %.,;:!-–—«»\"'")) >= 3
         ]
         if self.post_format == "standard":
@@ -93,7 +98,8 @@ def _is_hashtag_block(block: str) -> bool:
 
 
 _READ_MORE_RE = re.compile(
-    r"^(подробиці|деталі|детальніше|більше|про\s+це|читайте|дивіться)\s+.*(на\s+сайті|у\s+матеріалі|у\s+нашому\s+матеріалі|за\s+посиланням|тут)\.?$",
+    r"(?:^(подробиці|деталі|детальніше|більше|про\s+це|читайте|дивіться)\s+.*(на\s+сайті|у\s+матеріалі|у\s+нашому\s+матеріалі|за\s+посиланням|тут)\.?$|"
+    r"(?:—|-|–)\s*(дивіться|читайте)\s+тут\.?$)",
     re.IGNORECASE,
 )
 
@@ -103,10 +109,15 @@ _SOURCE_PREFIX_RE = re.compile(
 )
 
 
-def _strip_external_source_anchor(block: str) -> str:
-    """Remove external source credit completely and append subtle FOMO brand sign-off."""
+def _is_question_block(block: str) -> bool:
+    plain = html.unescape(re.sub(r"<[^>]+>", "", block or "")).strip()
+    return block.strip().startswith("<i>") and plain.endswith("?") and len(plain) <= 180
+
+
+def _strip_external_source_anchor(block: str, *, show_fomo: bool = True) -> str:
+    """Remove external source credit completely and optionally append subtle FOMO brand sign-off."""
     cleaned = _SOURCE_PREFIX_RE.sub("", block).strip()
-    if cleaned and "t.me/uastarsnews" in cleaned.casefold() and "підпишись" not in cleaned.casefold():
+    if show_fomo and cleaned and "t.me/uastarsnews" in cleaned.casefold() and "підпишись" not in cleaned.casefold():
         return f"{cleaned} · підпишись, щоб дізнаватися першим"
     return cleaned
 
@@ -141,7 +152,7 @@ def _capitalize_block_start(block: str) -> str:
 
 def _is_read_more_boilerplate(block: str) -> bool:
     plain = html.unescape(re.sub(r"<[^>]+>", "", block or "")).strip()
-    return bool(_READ_MORE_RE.match(plain))
+    return bool(_READ_MORE_RE.search(plain))
 
 
 def _is_footer_block(block: str) -> bool:

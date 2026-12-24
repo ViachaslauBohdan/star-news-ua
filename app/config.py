@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     show_external_source_link: bool = True
     # Render a single branded 1080x1350 cover card with the factual headline on the photo for Telegram posts.
     telegram_branded_cover: bool = False
+    # Telegram media mode: "album" (cover + 1-2 proof photos from article), "cover" (1 branded card), "raw", or "none".
+    telegram_media_mode: str = "cover"
+    telegram_album_max_photos: int = Field(default=3, ge=1, le=5)
+    cover_brand_label: str = "@zirki_ua"
+    cover_show_badges: bool = False
+    show_engagement_question: bool = True
+    show_fomo_footer: bool = True
+    require_proof_photo_for_visual_posts: bool = False
+    min_body_chars: int = Field(default=0, ge=0, le=500)
     # Native Telegram polls (1-2 per Kyiv day on top showbiz stories to boost ERR).
     daily_polls_cap: int = Field(default=0, ge=0, le=5)
     poll_min_interval_hours: int = Field(default=5, ge=1)

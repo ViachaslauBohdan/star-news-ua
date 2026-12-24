@@ -1,9 +1,18 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { FORMAT_LABELS, type ChannelConfig, type ChannelId, type PostFormat } from "@/lib/channels";
+import {
+  FORMAT_LABELS,
+  INSTAGRAM_FORMAT_LABELS,
+  TELEGRAM_MEDIA_LABELS,
+  type ChannelConfig,
+  type ChannelId,
+  type InstagramFormat,
+  type PostFormat,
+  type TelegramMediaMode,
+} from "@/lib/channels";
 import type { RecentPost, SourceRow } from "@/lib/db";
-import { renderPreview } from "@/lib/preview";
+import { SAMPLES, renderPreview } from "@/lib/preview";
 import { saveSettings, type SaveResult } from "./actions";
 
 type Props = {
@@ -94,7 +103,11 @@ export default function SettingsForm({ channelId, initial, defaults, sources, sa
     format: config.post_format,
     emojis: config.post_emojis,
     hashtags: config.category_hashtags,
+    showQuestion: config.show_engagement_question,
+    showFomoFooter: config.show_fomo_footer,
+    showExternalSource: config.show_external_source_link,
   });
+  const sample = SAMPLES[channelId];
 
   const save = () =>
     startTransition(async () => {
@@ -117,7 +130,64 @@ export default function SettingsForm({ channelId, initial, defaults, sources, sa
         </section>
 
         <section className="card">
-          <h2>Формат поста</h2>
+          <h2>Картинка і візуал поста</h2>
+          <div className="formats formats-2" role="radiogroup" aria-label="Режим картинки в Telegram">
+            {(Object.keys(TELEGRAM_MEDIA_LABELS) as TelegramMediaMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={config.telegram_media_mode === m}
+                className={config.telegram_media_mode === m ? "format active" : "format"}
+                onClick={() => set("telegram_media_mode", m)}
+              >
+                <strong>{TELEGRAM_MEDIA_LABELS[m].title}</strong>
+                <span>{TELEGRAM_MEDIA_LABELS[m].hint}</span>
+              </button>
+            ))}
+          </div>
+          {(config.telegram_media_mode === "album" || config.telegram_media_mode === "cover") && (
+            <div className="grid2" style={{ marginTop: 12 }}>
+              <label className="field">
+                <span>Верхній бренд на обложці</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={config.cover_brand_label}
+                  onChange={(e) => set("cover_brand_label", e.target.value)}
+                />
+                <span className="muted small">за замовчуванням {defaults.cover_brand_label}</span>
+              </label>
+              {config.telegram_media_mode === "album" && (
+                <NumberField
+                  label="Макс. фото в альбомі"
+                  value={config.telegram_album_max_photos}
+                  def={defaults.telegram_album_max_photos}
+                  min={2}
+                  max={5}
+                  onChange={(v) => set("telegram_album_max_photos", v)}
+                />
+              )}
+            </div>
+          )}
+          <div className="toggles">
+            {(config.telegram_media_mode === "album" || config.telegram_media_mode === "cover") && (
+              <Switch
+                checked={config.cover_show_badges}
+                onChange={(v) => set("cover_show_badges", v)}
+                label="Показувати бейджи категорії та зірки на обложці"
+              />
+            )}
+            <Switch
+              checked={config.require_proof_photo_for_visual_posts}
+              onChange={(v) => set("require_proof_photo_for_visual_posts", v)}
+              label="Анти-пустушка: вимагати реальне фото суті для постів «показала / кадри»"
+            />
+          </div>
+        </section>
+
+        <section className="card">
+          <h2>Що відображається в пості</h2>
           <div className="formats" role="radiogroup" aria-label="Формат поста">
             {(Object.keys(FORMAT_LABELS) as PostFormat[]).map((f) => (
               <button
@@ -134,12 +204,68 @@ export default function SettingsForm({ channelId, initial, defaults, sources, sa
             ))}
           </div>
           <div className="toggles">
-            <Switch checked={config.category_hashtags} onChange={(v) => set("category_hashtags", v)} label="Хештег категорії" />
+            <Switch checked={config.category_hashtags} onChange={(v) => set("category_hashtags", v)} label="Хештеги категорії та зірки" />
             <Switch checked={config.post_emojis} onChange={(v) => set("post_emojis", v)} label="Іконки (емодзі)" />
+            <Switch checked={config.show_engagement_question} onChange={(v) => set("show_engagement_question", v)} label="Дискусійне питання в кінці поста" />
+            <Switch checked={config.show_fomo_footer} onChange={(v) => set("show_fomo_footer", v)} label="FOMO-підпис («підпишись, щоб дізнаватися першим»)" />
+            <Switch checked={config.show_external_source_link} onChange={(v) => set("show_external_source_link", v)} label="Показувати посилання на зовнішній сайт-джерело" />
+          </div>
+          <div className="grid2" style={{ marginTop: 12 }}>
+            <NumberField
+              label="Мін. довжина тексту (анти-пустушка)"
+              value={config.min_body_chars}
+              def={defaults.min_body_chars}
+              min={0}
+              max={300}
+              onChange={(v) => set("min_body_chars", v)}
+            />
+            {channelId === "stars" && (
+              <NumberField
+                label="Нативних опитувань / день"
+                value={config.daily_polls_cap}
+                def={defaults.daily_polls_cap}
+                min={0}
+                max={5}
+                onChange={(v) => set("daily_polls_cap", v)}
+              />
+            )}
           </div>
           <div className="preview-wrap">
-            <span className="muted small">Попередній перегляд</span>
-            <pre className="preview">{preview}</pre>
+            <span className="muted small">Живий попередній перегляд поста</span>
+            <div className="tg-mockup">
+              {config.telegram_media_mode !== "none" && (
+                <div className={config.telegram_media_mode === "album" ? "mockup-album" : "mockup-single"}>
+                  <div className={config.telegram_media_mode === "raw" ? "mockup-cover raw" : "mockup-cover"}>
+                    {(config.telegram_media_mode === "album" || config.telegram_media_mode === "cover") && (
+                      <>
+                        <div className="mockup-chip">🇺🇦 {config.cover_brand_label || "@zirki_ua"}</div>
+                        <div className="mockup-bottom">
+                          {config.cover_show_badges && (
+                            <div className="mockup-pills">
+                              <span className="pill-gold">{sample.badge}</span>
+                              <span className="pill-blue">{sample.entity}</span>
+                            </div>
+                          )}
+                          <div className="mockup-headline">{sample.headline}</div>
+                        </div>
+                      </>
+                    )}
+                    {config.telegram_media_mode === "raw" && <div className="mockup-raw-label">Оригінальне фото без тексту</div>}
+                  </div>
+                  {config.telegram_media_mode === "album" && (
+                    <div className="mockup-extras">
+                      {Array.from({ length: Math.max(1, config.telegram_album_max_photos - 1) }).map((_, idx) => (
+                        <div key={idx} className="mockup-extra-tile">
+                          <span>Фото {idx + 2}</span>
+                          <small>Реальний кадр / скрін сторіс зі статті</small>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <pre className="preview">{preview}</pre>
+            </div>
           </div>
         </section>
 
@@ -191,12 +317,35 @@ export default function SettingsForm({ channelId, initial, defaults, sources, sa
           <section className="card">
             <div className="row between">
               <div>
-                <h2>Instagram</h2>
-                <p className="muted">Той самий пост з картинкою, текстом і хештегами — одночасно з Telegram.</p>
+                <h2>Instagram (@zirkiua)</h2>
+                <p className="muted">Автоматичний репост найкращих постів з обложкою, фото суті та FOMO-переливом у Telegram.</p>
               </div>
               <Switch checked={config.instagram_enabled} onChange={(v) => set("instagram_enabled", v)} label="Дублювати" />
             </div>
+            <div className="formats formats-2" role="radiogroup" aria-label="Формат Instagram" style={{ marginTop: 12 }}>
+              {(Object.keys(INSTAGRAM_FORMAT_LABELS) as InstagramFormat[]).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  role="radio"
+                  aria-checked={config.instagram_format === f}
+                  className={config.instagram_format === f ? "format active" : "format"}
+                  onClick={() => set("instagram_format", f)}
+                >
+                  <strong>{INSTAGRAM_FORMAT_LABELS[f].title}</strong>
+                  <span>{INSTAGRAM_FORMAT_LABELS[f].hint}</span>
+                </button>
+              ))}
+            </div>
             <div className="grid2" style={{ marginTop: 12 }}>
+              <NumberField
+                label="Макс. постів / день"
+                value={config.instagram_daily_cap}
+                def={defaults.instagram_daily_cap}
+                min={0}
+                max={20}
+                onChange={(v) => set("instagram_daily_cap", v)}
+              />
               <NumberField
                 label="Не частіше ніж раз на, хв"
                 value={config.instagram_min_interval_minutes}

@@ -63,7 +63,41 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 .btn:disabled { opacity: 0.5; cursor: default; }
 
 .formats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-@media (max-width: 560px) { .formats { grid-template-columns: 1fr; } }
+.formats.formats-2 { grid-template-columns: repeat(2, 1fr); }
+@media (max-width: 560px) { .formats, .formats.formats-2 { grid-template-columns: 1fr; } }
+
+.tg-mockup { display: grid; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
+.tg-mockup .preview { border: none; padding: 4px 2px 2px; background: transparent; }
+.mockup-album { display: grid; grid-template-columns: 1.35fr 1fr; gap: 6px; }
+.mockup-cover {
+  position: relative; min-height: 210px; border-radius: 10px; padding: 12px;
+  display: flex; flex-direction: column; justify-content: space-between;
+  background: linear-gradient(165deg, #102a63 0%, #0a193a 55%, #060e22 100%);
+  color: #fff; overflow: hidden;
+}
+.mockup-cover.raw { align-items: center; justify-content: center; background: linear-gradient(135deg, #2d3748, #1a202c); }
+.mockup-raw-label { font-size: 12.5px; color: #cbd5e1; }
+.mockup-chip {
+  align-self: flex-start; font-size: 11px; font-weight: 700; letter-spacing: 0.01em;
+  background: rgba(8, 22, 54, 0.85); border: 1px solid rgba(255, 208, 0, 0.55);
+  border-radius: 999px; padding: 3px 10px;
+}
+.mockup-bottom { display: grid; gap: 6px; }
+.mockup-pills { display: flex; gap: 5px; flex-wrap: wrap; }
+.pill-gold { font-size: 10px; font-weight: 700; background: #ffd000; color: #060e22; border-radius: 999px; padding: 2px 8px; }
+.pill-blue { font-size: 10px; font-weight: 700; background: rgba(18, 96, 246, 0.8); color: #fff; border: 1px solid rgba(255, 208, 0, 0.45); border-radius: 999px; padding: 2px 8px; }
+.mockup-headline { font-size: 14px; font-weight: 800; line-height: 1.25; color: #fff; }
+.mockup-extras { display: grid; gap: 6px; }
+.mockup-extra-tile {
+  border-radius: 10px; background: linear-gradient(135deg, rgba(42, 91, 215, 0.14), rgba(16, 42, 99, 0.22));
+  border: 1px dashed var(--line); padding: 10px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
+}
+.mockup-extra-tile span { font-weight: 700; font-size: 12.5px; }
+.mockup-extra-tile small { color: var(--muted); font-size: 11px; }
+
+input[type="text"] {
+  font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; width: 100%;
+}
 .format { text-align: left; border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: grid; gap: 2px; font: inherit; }
 .format span { color: var(--muted); font-size: 12.5px; }
 .format.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }

@@ -536,7 +536,13 @@ def _place_uncropped_top_photo(
     return canvas, photo_bottom
 
 
-def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: int = 2) -> bytes:
+def render_cover_card(
+    raw_image: bytes,
+    spec: ViralCardSpec,
+    *,
+    total_slides: int = 2,
+    show_badges: bool = False,
+) -> bytes:
     """Render Slide 1: uncropped top photo (100% faces visible!) + badge + bold 2-tone headline."""
     base = _prepare_rgb_image(raw_image)
     w, h = base.size
@@ -567,7 +573,7 @@ def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: in
     footer_space = 128 if total_slides >= 2 else 72
     text_block_h = len(lines) * line_step
     text_top = CARD_H - footer_space - text_block_h - 14
-    badge_top = text_top - 24
+    badge_top = text_top - (72 if show_badges else 24)
 
     if is_true_portrait:
         # True vertical portrait photo (e.g. 4:5 or 9:16): full-bleed looks natural with 0% side face cutoff.
@@ -597,6 +603,30 @@ def render_cover_card(raw_image: bytes, spec: ViralCardSpec, *, total_slides: in
 
     _draw_progress_bars(draw, active_index=0, total=total_slides)
     _draw_brand_chip(draw, spec.brand_label, y=60 if total_slides >= 2 else 46, subtitle="")
+
+    if show_badges:
+        badge_text, badge_bg, badge_fg = CATEGORY_BADGES.get(spec.category, ("ІНСАЙД", ACCENT_LIME, DARK_BG))
+        badge_font = _load_font(23, bold=True)
+        bb = draw.textbbox((0, 0), badge_text, font=badge_font)
+        bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+        bx, by = 64, text_top - bh - 44
+        pill_w, pill_h = bw + 36, bh + 20
+        draw.rounded_rectangle((bx, by, bx + pill_w, by + pill_h), radius=pill_h // 2, fill=(*badge_bg, 255))
+        draw.text((bx + 18, by + 10 - bb[1]), badge_text, font=badge_font, fill=(*badge_fg, 255))
+        if spec.entity_label:
+            ent_text = spec.entity_label.upper()
+            eb = draw.textbbox((0, 0), ent_text, font=badge_font)
+            ew = eb[2] - eb[0]
+            ex = bx + pill_w + 14
+            if ex + ew + 38 < CARD_W - 64:
+                draw.rounded_rectangle(
+                    (ex, by, ex + ew + 34, by + pill_h),
+                    radius=pill_h // 2,
+                    fill=(14, 62, 168, 185),
+                    outline=(*ACCENT_GOLD, 150),
+                    width=1,
+                )
+                draw.text((ex + 17, by + 10 - eb[1]), ent_text, font=badge_font, fill=(*WHITE, 255))
 
     highlight_idx = len(lines) - 1 if len(lines) >= 2 else 0
     for idx, line in enumerate(lines):
