@@ -12,7 +12,13 @@ from app.db import Database
 from app.models import ItemStatus, NormalizedItem, RewriteResult, TelegramPublishResult
 from app.services.formatter import TelegramFormatter
 from app.services.instagram import ENTITY_UK_LABELS, InstagramMirror
-from app.services.instagram_cards import ViralCardSpec, fetch_article_extra_images, render_cover_card
+from app.services.instagram_cards import (
+    ViralCardSpec,
+    fetch_article_extra_images,
+    prepare_telegram_album_extra_photo,
+    render_cover_card,
+    render_telegram_album_cover,
+)
 from app.services.monetization import (
     MonetizationService,
     apply_affiliate_url,
@@ -212,16 +218,25 @@ class Publisher:
                 entity_label=entity_label,
                 brand_label=(self.settings.cover_brand_label or "@zirki_ua").strip(),
             )
-            cover_bytes = render_cover_card(
-                raw_bytes,
-                spec,
-                total_slides=1,
-                show_badges=self.settings.cover_show_badges,
-            )
             extra_photos: list[bytes] = []
             if fetch_extras and item.url:
                 max_extra = max(1, int(self.settings.telegram_album_max_photos or 3) - 1)
-                extra_photos = fetch_article_extra_images(item.url, raw_bytes, max_extra=max_extra)
+                raw_extras = fetch_article_extra_images(item.url, raw_bytes, max_extra=max_extra)
+                extra_photos = [prepare_telegram_album_extra_photo(p) for p in raw_extras]
+            if extra_photos:
+                # Telegram album Slot 1 is landscape (~3:2): use landscape cover so heads & headline never crop!
+                cover_bytes = render_telegram_album_cover(
+                    raw_bytes,
+                    spec,
+                    show_badges=self.settings.cover_show_badges,
+                )
+            else:
+                cover_bytes = render_cover_card(
+                    raw_bytes,
+                    spec,
+                    total_slides=1,
+                    show_badges=self.settings.cover_show_badges,
+                )
             return cover_bytes, extra_photos
         except Exception as exc:
             log.warning("telegram_branded_cover_fallback_to_raw", url=image_url, error=str(exc)[:200])

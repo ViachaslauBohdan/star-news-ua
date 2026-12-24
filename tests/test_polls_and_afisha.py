@@ -400,6 +400,28 @@ def test_panel_settings_media_modes_and_quality_gate(tmp_path: Path) -> None:
     assert "підпишись" not in out
 
 
+def test_telegram_album_cover_and_portrait_extra_photo_prevent_head_cropping() -> None:
+    import io
+    from PIL import Image
+    from app.services.instagram_cards import (
+        ViralCardSpec,
+        prepare_telegram_album_extra_photo,
+        render_telegram_album_cover,
+    )
+
+    wide_buf = io.BytesIO()
+    Image.new("RGB", (1400, 800), (30, 60, 120)).save(wide_buf, format="JPEG")
+    spec = ViralCardSpec(headline="Могилевська та alyona alyona виступили на Зірці мрій", body="", question="")
+    album_cover = Image.open(io.BytesIO(render_telegram_album_cover(wide_buf.getvalue(), spec)))
+    assert album_cover.size == (1200, 800)
+
+    tall_buf = io.BytesIO()
+    Image.new("RGB", (600, 1200), (180, 40, 60)).save(tall_buf, format="JPEG")
+    framed_extra = Image.open(io.BytesIO(prepare_telegram_album_extra_photo(tall_buf.getvalue())))
+    assert framed_extra.size == (1080, 810)
+
+
+
 
 
 

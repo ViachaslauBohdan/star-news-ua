@@ -536,6 +536,126 @@ def _place_uncropped_top_photo(
     return canvas, photo_bottom
 
 
+def _save_jpeg(img: Image.Image, quality: int = 92) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue()
+
+
+def render_telegram_album_cover(
+    raw_image: bytes,
+    spec: ViralCardSpec,
+    *,
+    show_badges: bool = False,
+) -> bytes:
+    """Render a 1200x800 (3:2) landscape cover for Telegram album Slot 1 so Telegram never crops heads or headline."""
+    tw, th = 1200, 800
+    base = _prepare_rgb_image(raw_image)
+    bw, bh = base.size
+
+    # Always preserve the entire top of the photo (heads/faces!): fit full photo cleanly above the headline.
+    probe_img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+    probe_draw = ImageDraw.Draw(probe_img)
+    headline = clean_card_headline(_strip_pillow_emojis(spec.headline), max_words=13)
+    max_text_w = tw - 112
+
+    chosen_font = _load_font(44, bold=True)
+    chosen_size = 44
+    lines: list[str] = []
+    for size in (46, 42, 38, 34):
+        font = _load_font(size, bold=True)
+        wrapped = _wrap_lines(probe_draw, headline, font, max_text_w)
+        if len(wrapped) <= 3:
+            chosen_font = font
+            chosen_size = size
+            lines = wrapped
+            break
+    if not lines:
+        chosen_font = _load_font(32, bold=True)
+        chosen_size = 32
+        lines = _wrap_lines(probe_draw, headline, chosen_font, max_text_w)[:3]
+
+    line_step = int(chosen_size * 1.2)
+    text_block_h = len(lines) * line_step
+    text_top = th - 36 - text_block_h
+
+    # Blurred sapphire backdrop + uncropped top-anchored photo so heads are 100% visible!
+    bg = ImageOps.fit(base, (tw, th), method=Image.LANCZOS, centering=(0.5, 0.15))
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=22))
+    bg = ImageEnhance.Brightness(bg).enhance(0.45)
+    canvas = bg.convert("RGBA")
+
+    photo_top = 0
+    photo_max_h = max(text_top + 48, int(th * 0.72))
+    scale = min(tw / max(bw, 1), photo_max_h / max(bh, 1))
+    # For wide landscape photos, fill width and top-align so heads never get clipped.
+    if (bw / max(bh, 1)) >= 1.25:
+        fitted = ImageOps.fit(base, (tw, photo_max_h), method=Image.LANCZOS, centering=(0.5, 0.05))
+        canvas.paste(fitted.convert("RGBA"), (0, photo_top))
+    else:
+        nw = max(1, int(bw * scale))
+        nh = max(1, int(bh * scale))
+        resized = base.resize((nw, nh), Image.LANCZOS)
+        canvas.paste(resized.convert("RGBA"), ((tw - nw) // 2, photo_top))
+
+    # Smooth bottom gradient for crisp headline readability without hiding faces at the top.
+    alpha_col = Image.new("L", (1, th), 0)
+    px = alpha_col.load()
+    grad_start = max(int(text_top - 150), int(th * 0.42))
+    for y in range(th):
+        if y < 95:
+            px[0, y] = int(90 * (1 - y / 95) ** 1.4)
+        elif y >= grad_start:
+            t = (y - grad_start) / max(th - grad_start, 1)
+            px[0, y] = min(252, int(252 * (t**1.15)))
+    canvas.paste(
+        Image.new("RGBA", (tw, th), (*DARK_BG, 255)),
+        (0, 0),
+        mask=alpha_col.resize((tw, th), Image.BILINEAR),
+    )
+
+    ui = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ui)
+    _draw_brand_chip(draw, spec.brand_label, y=24, subtitle="", canvas_width=tw)
+
+    if show_badges:
+        badge_text, badge_bg, badge_fg = CATEGORY_BADGES.get(spec.category, ("ІНСАЙД", ACCENT_LIME, DARK_BG))
+        badge_font = _load_font(20, bold=True)
+        bb = draw.textbbox((0, 0), badge_text, font=badge_font)
+        b_w, b_h = bb[2] - bb[0], bb[3] - bb[1]
+        bx, by = 56, text_top - b_h - 32
+        draw.rounded_rectangle((bx, by, bx + b_w + 30, by + b_h + 16), radius=(b_h + 16) // 2, fill=(*badge_bg, 255))
+        draw.text((bx + 15, by + 8 - bb[1]), badge_text, font=badge_font, fill=(*badge_fg, 255))
+
+    highlight_idx = len(lines) - 1 if len(lines) >= 2 else 0
+    for idx, line in enumerate(lines):
+        y = text_top + idx * line_step
+        color = ACCENT_GOLD if idx == highlight_idx else WHITE
+        draw.text((56, y + 3), line, font=chosen_font, fill=(2, 6, 18, 185))
+        draw.text((56, y), line, font=chosen_font, fill=(*color, 255))
+
+    return _save_jpeg(Image.alpha_composite(canvas, ui))
+
+
+def prepare_telegram_album_extra_photo(raw_image: bytes) -> bytes:
+    """Frame portrait extra photos into 4:3 (1080x810) with blurred backdrop so Telegram album tiles never cut off heads."""
+    base = _prepare_rgb_image(raw_image)
+    w, h = base.size
+    ratio = w / max(h, 1)
+    # Landscape/square photos already display cleanly in Telegram's bottom album tiles.
+    if ratio >= 1.1:
+        return _save_jpeg(base)
+    tw, th = 1080, 810
+    bg = ImageOps.fit(base, (tw, th), method=Image.LANCZOS, centering=(0.5, 0.2))
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=24))
+    bg = ImageEnhance.Brightness(bg).enhance(0.55)
+    scale = min(tw / max(w, 1), th / max(h, 1))
+    nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+    resized = base.resize((nw, nh), Image.LANCZOS)
+    bg.paste(resized, ((tw - nw) // 2, (th - nh) // 2))
+    return _save_jpeg(bg)
+
+
 def render_cover_card(
     raw_image: bytes,
     spec: ViralCardSpec,
