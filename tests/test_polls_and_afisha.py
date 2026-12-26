@@ -507,6 +507,194 @@ def test_visual_post_without_any_photo_is_blocked_by_quality_gate(tmp_path: Path
     assert res.sent is False and res.text == ""
 
 
+def test_concert_sources_replace_dead_403_urls(tmp_path: Path) -> None:
+    db = Database(tmp_path / "concert_sources.db")
+    db.migrate()
+    db.seed_defaults(app_profile="stars", enable_telegram_public_sources=True)
+
+    enabled = {row["name"]: row["base_url"] for row in db.get_enabled_sources()}
+    assert enabled.get("TicketsBox Events") == "https://ticketsbox.com/"
+    assert enabled.get("mticket Poland Events") == "https://mticket.pl/en"
+    assert enabled.get("Concert.ua Telegram") == "https://t.me/s/concertua"
+    assert enabled.get("Atlas Festival Telegram") == "https://t.me/s/atlasweekend"
+    # Dead 403 sources must be disabled by default
+    for dead in ("Concert.ua Concerts", "Karabas Concerts", "mticket Europe Events", "Kiss FM News"):
+        assert dead not in enabled
+
+
+def test_smart_gold_highlighting_numbers_quotes_and_fallback() -> None:
+    import io
+    from PIL import Image
+    from app.services.instagram_cards import (
+        ViralCardSpec,
+        _tokenize_headline_highlights,
+        render_cover_card,
+        render_telegram_album_cover,
+    )
+
+    # Numbers + currency unit highlighted in gold, surrounding words stay white
+    spans = _tokenize_headline_highlights(["Дорофєєва зібрала 2 млн грн на ЗСУ"])
+    assert any("2 млн грн" in seg and gold for seg, gold in spans[0])
+    assert any("Дорофєєва" in seg and not gold for seg, gold in spans[0])
+
+    # Quoted phrase with trailing punctuation closes cleanly so following words stay white
+    q_spans = _tokenize_headline_highlights(["Тіна Кароль: «Це фінал», зізналась вона"])
+    assert any("«Це фінал»," in seg and gold for seg, gold in q_spans[0])
+    assert any("зізналась вона" in seg and not gold for seg, gold in q_spans[0])
+
+    # Fallback: no numbers/quotes -> last line highlighted in gold
+    fb = _tokenize_headline_highlights(["Леся Нікітюк показала", "новий образ у Києві"])
+    assert fb[0] == [("Леся Нікітюк показала", False)]
+    assert fb[1] == [("новий образ у Києві", True)]
+
+    # End-to-end render of both cover card formats with numbers + quotes
+    buf = io.BytesIO()
+    Image.new("RGB", (1200, 900), (25, 45, 95)).save(buf, format="JPEG")
+    spec = ViralCardSpec(headline="Трінчер у Варшаві: квитки від 199 zł — «аншлаг»", body="", question="")
+    c1 = Image.open(io.BytesIO(render_cover_card(buf.getvalue(), spec, total_slides=1)))
+    c2 = Image.open(io.BytesIO(render_telegram_album_cover(buf.getvalue(), spec)))
+    assert c1.size == (1080, 1350)
+    assert c2.size == (1200, 800)
+
+
+def test_short_video_mirror_youtube_tiktok_and_daily_cap(tmp_path: Path) -> None:
+    from app.panel_settings import apply_panel_settings
+    from app.services.short_video_mirror import ShortVideoMirror, build_shorts_title
+
+    assert build_shorts_title("Анна Трінчер у Варшаві").endswith("#Shorts")
+    assert len(build_shorts_title("А" * 120)) <= 100
+
+    db = Database(tmp_path / "short_video.db")
+    db.migrate()
+    settings = apply_panel_settings(
+        Settings(
+            db_path=tmp_path / "short_video.db",
+            dry_run=False,
+            youtube_client_id="cid",
+            youtube_client_secret="csec",
+            youtube_refresh_token="rtok",
+            tiktok_webhook_url="https://hook.example.com/tiktok",
+            tiktok_webhook_token="secret-tt",
+        ),
+        {
+            "youtube_shorts_enabled": True,
+            "tiktok_mirror_enabled": True,
+            "short_video_daily_cap": 1,
+        },
+    )
+    assert settings.youtube_shorts_enabled is True
+    assert settings.tiktok_mirror_enabled is True
+    assert settings.short_video_daily_cap == 1
+
+    calls: list[tuple[str, dict]] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> dict:
+            return self._payload
+
+    class FakeSession:
+        def post(self, url: str, **kwargs):
+            calls.append((url, kwargs))
+            if "oauth2.googleapis.com" in url:
+                return FakeResp(200, {"access_token": "yt-access-123"})
+            if "googleapis.com/upload/youtube" in url:
+                return FakeResp(200, {"id": "ytVid999"})
+            if "hook.example.com" in url:
+                return FakeResp(200, {"ok": True})
+            return FakeResp(404, {})
+
+    mirror = ShortVideoMirror(settings, db, session=FakeSession())  # type: ignore[arg-type]
+    item = NormalizedItem(
+        source_name="Muzvar",
+        title="Дорофєєва презентувала новий кліп",
+        url="https://example.com/d",
+        canonical_url="https://example.com/d",
+        matched_entities=["DOROFEEVA"],
+        category="releases",
+        fingerprint="sv-1",
+        similarity_key="dorofeeva clip",
+    )
+
+    first = mirror.mirror(
+        item_id=101,
+        item=item,
+        mp4_bytes=b"\x00\x00\x00\x18ftypmp42",
+        hosted_video_url="https://cdn.example.com/101.mp4",
+        caption="Новий кліп Дорофєєвої!",
+        headline="Дорофєєва презентувала новий кліп",
+    )
+    assert first["youtube"]["ok"] is True
+    assert first["youtube"]["video_id"] == "ytVid999"
+    assert first["tiktok"]["ok"] is True
+    assert any(
+        "hook.example.com" in u and kw["headers"].get("Authorization") == "Bearer secret-tt"
+        for u, kw in calls
+    )
+
+    # Second call same Kyiv day hits short_video_daily_cap=1 on both platforms
+    second = mirror.mirror(
+        item_id=102,
+        item=item,
+        mp4_bytes=b"\x00\x00\x00\x18ftypmp42",
+        hosted_video_url="https://cdn.example.com/102.mp4",
+        caption="Ще один кліп",
+        headline="Другий кліп",
+    )
+    assert second["youtube"] == {"skipped": "daily_cap"}
+    assert second["tiktok"] == {"skipped": "daily_cap"}
+
+
+def test_ig_analytics_reports_missing_insights_permission(tmp_path: Path) -> None:
+    from app.services.ig_analytics import InstagramAnalyticsService
+
+    db = Database(tmp_path / "ig_diag.db")
+    db.migrate()
+    settings = Settings(
+        db_path=tmp_path / "ig_diag.db",
+        instagram_user_id="1784140000",
+        instagram_access_token="IGAAtesttoken",
+    )
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self.ok = status_code < 400
+            self._payload = payload
+            self.text = str(payload)
+
+        def raise_for_status(self) -> None:
+            if not self.ok:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> dict:
+            return self._payload
+
+    class FakeSession:
+        def get(self, url: str, **kwargs):
+            if url.endswith("/1784140000"):
+                return FakeResp(200, {"username": "zirkiua", "followers_count": 120, "media_count": 5})
+            if url.endswith("/1784140000/media"):
+                return FakeResp(200, {"data": [{"id": "m1", "caption": "Пост", "like_count": 4, "comments_count": 1, "media_type": "IMAGE"}]})
+            if "/insights" in url:
+                return FakeResp(400, {"error": {"code": 10, "message": "(#10) Application does not have permission for this action (instagram_manage_insights)"}})
+            return FakeResp(404, {})
+
+    svc = InstagramAnalyticsService(settings, db, session=FakeSession())  # type: ignore[arg-type]
+    rep = svc.collect_and_save(limit=5)
+    assert rep["ok"] is True
+    assert rep["insights_status"] == "missing_permission"
+    assert "instagram_manage_insights" in rep["insights_error"]
+
+
+
 
 
 

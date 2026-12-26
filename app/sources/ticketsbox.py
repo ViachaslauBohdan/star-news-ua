@@ -8,7 +8,7 @@ def make_source(timeout: int, user_agent: str) -> TicketListingSource:
     return TicketListingSource(
         SourceConfig(
             name="TicketsBox Events",
-            base_url="https://ticketsbox.com/uk/",
+            base_url="https://ticketsbox.com/",
             type="ticket_html",
             selectors={"event_link": "a[href]"},
             extra={"limit": 100},

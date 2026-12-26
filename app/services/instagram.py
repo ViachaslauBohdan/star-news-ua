@@ -40,6 +40,7 @@ from app.services.instagram_cards import (
     render_reel_mp4,
 )
 from app.services.relevance import is_russian_article
+from app.services.short_video_mirror import ShortVideoMirror
 from app.services.video_clipper import download_video_bounded, render_clipped_star_reel_mp4
 from app.utils.dates import KYIV_TZ
 from app.utils.text import strip_emojis
@@ -298,6 +299,7 @@ class InstagramMirror:
         self.settings = settings
         self.db = db
         self.http = session or requests.Session()
+        self.short_video_mirror = ShortVideoMirror(settings, db, session=self.http)
         self._source_token = settings.instagram_access_token
         self._token_loaded = False
 
@@ -548,15 +550,25 @@ class InstagramMirror:
                 effective_fmt = fmt
             handles = matched_star_handles(item)
 
+            rendered_mp4: bytes | None = None
+            hosted_video_url = ""
+            mirror_caption = ""
+            mirror_headline = item.title
+            mirror_spec: ViralCardSpec | None = None
+
             if effective_fmt == "raw":
                 if not raw_image:
                     return None
                 jpeg = to_instagram_jpeg(raw_image)
                 public_url = self._host_media(item_id, jpeg, suffix="jpg")
-                media_id = self._publish_single(public_url, instagram_caption(telegram_text, item), handles=handles)
+                mirror_caption = instagram_caption(telegram_text, item)
+                media_id = self._publish_single(public_url, mirror_caption, handles=handles)
                 used_fmt = "raw"
             else:
                 spec, caption = self._build_viral_copy(item, telegram_text)
+                mirror_spec = spec
+                mirror_caption = caption
+                mirror_headline = spec.headline
                 media_id = ""
                 used_fmt = effective_fmt
                 if effective_fmt == "reels":
@@ -577,6 +589,7 @@ class InstagramMirror:
                             mp4 = render_reel_mp4(raw_image, spec)
                             used_fmt = "reels"
                         if mp4:
+                            rendered_mp4 = mp4
                             hosted_video_url = self._host_media(item_id, mp4, suffix="mp4")
                             media_id = self._publish_reel(hosted_video_url, caption)
                     except Exception as reel_exc:
@@ -627,6 +640,22 @@ class InstagramMirror:
             format=used_fmt,
             virality=v_score,
         )
+        if self.short_video_mirror.any_enabled:
+            try:
+                if not rendered_mp4 and raw_image and mirror_spec is not None and (video_url_src or v_score >= 76):
+                    rendered_mp4 = render_reel_mp4(raw_image, mirror_spec)
+                    hosted_video_url = self._host_media(item_id, rendered_mp4, suffix="mp4")
+                if rendered_mp4 and hosted_video_url:
+                    self.short_video_mirror.mirror(
+                        item_id=item_id,
+                        item=item,
+                        mp4_bytes=rendered_mp4,
+                        hosted_video_url=hosted_video_url,
+                        caption=mirror_caption,
+                        headline=mirror_headline,
+                    )
+            except Exception as sv_exc:
+                log.warning("short_video_mirror_error", item_id=item_id, error=str(sv_exc)[:300])
         return media_id
 
     # ---- steps --------------------------------------------------------------------------

@@ -21,6 +21,7 @@ TICKET_DOMAINS = (
     "ticketsbox.com",
     "mticket.ua",
     "mticket.eu",
+    "mticket.pl",
 )
 
 

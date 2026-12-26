@@ -30,6 +30,7 @@ _INT_FIELDS = {
     "daily_polls_cap": (0, 5),
     "telegram_album_max_photos": (1, 5),
     "min_body_chars": (0, 300),
+    "short_video_daily_cap": (0, 20),
 }
 _BOOL_FIELDS = (
     "post_emojis",
@@ -43,6 +44,8 @@ _BOOL_FIELDS = (
     "show_fomo_footer",
     "cover_show_badges",
     "require_proof_photo_for_visual_posts",
+    "youtube_shorts_enabled",
+    "tiktok_mirror_enabled",
 )
 
 

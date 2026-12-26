@@ -27,6 +27,9 @@ export type ChannelConfig = {
   instagram_format: InstagramFormat;
   instagram_daily_cap: number;
   instagram_min_interval_minutes: number;
+  youtube_shorts_enabled: boolean;
+  tiktok_mirror_enabled: boolean;
+  short_video_daily_cap: number;
   sources: Record<string, boolean>;
 };
 
@@ -74,6 +77,9 @@ export const CHANNELS: Record<ChannelId, Channel> = {
       instagram_format: "carousel",
       instagram_daily_cap: 3,
       instagram_min_interval_minutes: 180,
+      youtube_shorts_enabled: false,
+      tiktok_mirror_enabled: false,
+      short_video_daily_cap: 3,
     },
   },
   news: {
@@ -98,6 +104,9 @@ export const CHANNELS: Record<ChannelId, Channel> = {
       instagram_format: "card",
       instagram_daily_cap: 0,
       instagram_min_interval_minutes: 30,
+      youtube_shorts_enabled: false,
+      tiktok_mirror_enabled: false,
+      short_video_daily_cap: 0,
     },
   },
 };
@@ -163,6 +172,9 @@ export function mergeConfig(channel: Channel, saved: Partial<ChannelConfig> | nu
     instagram_format: igFormat,
     instagram_daily_cap: clampInt(s.instagram_daily_cap, d.instagram_daily_cap, 0, 20),
     instagram_min_interval_minutes: clampInt(s.instagram_min_interval_minutes, d.instagram_min_interval_minutes, 0, 1440),
+    youtube_shorts_enabled: bool(s.youtube_shorts_enabled, d.youtube_shorts_enabled),
+    tiktok_mirror_enabled: bool(s.tiktok_mirror_enabled, d.tiktok_mirror_enabled),
+    short_video_daily_cap: clampInt(s.short_video_daily_cap, d.short_video_daily_cap, 0, 20),
     sources: s.sources && typeof s.sources === "object" ? { ...s.sources } : {},
   };
 }

@@ -355,6 +355,30 @@ export default function SettingsForm({ channelId, initial, defaults, sources, sa
                 onChange={(v) => set("instagram_min_interval_minutes", v)}
               />
             </div>
+            <div className="toggles" style={{ marginTop: 14 }}>
+              <Switch
+                checked={config.youtube_shorts_enabled}
+                onChange={(v) => set("youtube_shorts_enabled", v)}
+                label="Дублювати 9:16 відео у YouTube Shorts (потрібні YOUTUBE_* секрети)"
+              />
+              <Switch
+                checked={config.tiktok_mirror_enabled}
+                onChange={(v) => set("tiktok_mirror_enabled", v)}
+                label="Відправляти 9:16 відео в TikTok через webhook (n8n / Blotato / Upload-Post)"
+              />
+            </div>
+            {(config.youtube_shorts_enabled || config.tiktok_mirror_enabled) && (
+              <div className="grid2" style={{ marginTop: 12 }}>
+                <NumberField
+                  label="Макс. Shorts / TikTok на день"
+                  value={config.short_video_daily_cap}
+                  def={defaults.short_video_daily_cap}
+                  min={0}
+                  max={20}
+                  onChange={(v) => set("short_video_daily_cap", v)}
+                />
+              </div>
+            )}
           </section>
         )}
 

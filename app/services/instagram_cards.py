@@ -536,6 +536,104 @@ def _place_uncropped_top_photo(
     return canvas, photo_bottom
 
 
+_GOLD_UNIT_WORDS = {
+    "грн", "гривень", "гривні", "гривня", "₴", "zł", "pln", "злотих", "злотий",
+    "eur", "євро", "€", "usd", "доларів", "долари", "долар", "$",
+    "тис", "млн", "млрд", "%", "відсотків",
+    "рік", "роки", "років", "міс", "днів", "міст", "годин", "хвилин", "разів",
+}
+
+
+def _tokenize_headline_highlights(lines: list[str]) -> list[list[tuple[str, bool]]]:
+    """Highlight numbers/prices/units and quoted phrases in gold; fallback to last line in gold."""
+    if not lines:
+        return []
+    result: list[list[tuple[str, bool]]] = []
+    any_gold = False
+    in_quote = False
+
+    for line in lines:
+        # Split keeping whitespace tokens so spacing is preserved exactly.
+        raw_parts = re.split(r"(\s+)", line)
+        line_spans: list[tuple[str, bool]] = []
+        prev_was_number = False
+
+        for part in raw_parts:
+            if not part:
+                continue
+            if part.isspace():
+                # Keep space gold only if inside a quote or bridging number+unit (handled below).
+                line_spans.append((part, in_quote))
+                continue
+
+            stripped = part.strip(".,!?:;()[]—–-").casefold()
+            core = part.strip(".,!?:;()[]—–-")
+            has_digit = any(ch.isdigit() for ch in part)
+            starts_quote = core.startswith(("«", '"', "„", "“"))
+            ends_quote = core.endswith(("»", '"', "“", "”"))
+
+            if starts_quote:
+                in_quote = True
+
+            is_unit_after_num = prev_was_number and stripped in _GOLD_UNIT_WORDS
+            is_gold = in_quote or has_digit or is_unit_after_num
+
+            if is_unit_after_num and line_spans and line_spans[-1][0].isspace():
+                # Also color the space between number and unit gold for clean grouping.
+                line_spans[-1] = (line_spans[-1][0], True)
+
+            if is_gold:
+                any_gold = True
+
+            line_spans.append((part, is_gold))
+            prev_was_number = has_digit or is_unit_after_num
+
+            if ends_quote and not (starts_quote and len(core) == 1):
+                in_quote = False
+
+        # Merge adjacent spans with the same color.
+        merged: list[tuple[str, bool]] = []
+        for text_seg, gold_flag in line_spans:
+            if merged and merged[-1][1] == gold_flag:
+                merged[-1] = (merged[-1][0] + text_seg, gold_flag)
+            else:
+                merged.append((text_seg, gold_flag))
+        result.append(merged)
+
+    if not any_gold:
+        highlight_idx = len(lines) - 1 if len(lines) >= 2 else 0
+        return [[(ln, idx == highlight_idx)] for idx, ln in enumerate(lines)]
+
+    return result
+
+
+def _draw_highlighted_headline(
+    draw: ImageDraw.ImageDraw,
+    lines: list[str],
+    *,
+    x: int,
+    text_top: int,
+    line_step: int,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    shadow_alpha: int = 180,
+) -> None:
+    """Draw multi-line headline with smart gold accents for numbers, prices, and quotes."""
+    tokenized = _tokenize_headline_highlights(lines)
+    for idx, spans in enumerate(tokenized):
+        y = text_top + idx * line_step
+        cursor_x = float(x)
+        for seg_text, is_gold in spans:
+            color = ACCENT_GOLD if is_gold else WHITE
+            draw.text((cursor_x, y + 3), seg_text, font=font, fill=(2, 6, 18, shadow_alpha))
+            draw.text((cursor_x, y), seg_text, font=font, fill=(*color, 255))
+            try:
+                seg_w = float(draw.textlength(seg_text, font=font))
+            except Exception:
+                bb = draw.textbbox((0, 0), seg_text, font=font)
+                seg_w = float(bb[2] - bb[0])
+            cursor_x += seg_w
+
+
 def _save_jpeg(img: Image.Image, quality: int = 92) -> bytes:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
@@ -627,12 +725,15 @@ def render_telegram_album_cover(
         draw.rounded_rectangle((bx, by, bx + b_w + 30, by + b_h + 16), radius=(b_h + 16) // 2, fill=(*badge_bg, 255))
         draw.text((bx + 15, by + 8 - bb[1]), badge_text, font=badge_font, fill=(*badge_fg, 255))
 
-    highlight_idx = len(lines) - 1 if len(lines) >= 2 else 0
-    for idx, line in enumerate(lines):
-        y = text_top + idx * line_step
-        color = ACCENT_GOLD if idx == highlight_idx else WHITE
-        draw.text((56, y + 3), line, font=chosen_font, fill=(2, 6, 18, 185))
-        draw.text((56, y), line, font=chosen_font, fill=(*color, 255))
+    _draw_highlighted_headline(
+        draw,
+        lines,
+        x=56,
+        text_top=text_top,
+        line_step=line_step,
+        font=chosen_font,
+        shadow_alpha=185,
+    )
 
     return _save_jpeg(Image.alpha_composite(canvas, ui))
 
@@ -748,12 +849,15 @@ def render_cover_card(
                 )
                 draw.text((ex + 17, by + 10 - eb[1]), ent_text, font=badge_font, fill=(*WHITE, 255))
 
-    highlight_idx = len(lines) - 1 if len(lines) >= 2 else 0
-    for idx, line in enumerate(lines):
-        y = text_top + idx * line_step
-        color = ACCENT_GOLD if idx == highlight_idx else WHITE
-        draw.text((64, y + 3), line, font=chosen_font, fill=(2, 6, 18, 175))
-        draw.text((64, y), line, font=chosen_font, fill=(*color, 255))
+    _draw_highlighted_headline(
+        draw,
+        lines,
+        x=64,
+        text_top=text_top,
+        line_step=line_step,
+        font=chosen_font,
+        shadow_alpha=175,
+    )
 
     if total_slides >= 2:
         cta_font = _load_font(27, bold=False)

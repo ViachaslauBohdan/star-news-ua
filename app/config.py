@@ -84,6 +84,15 @@ class Settings(BaseSettings):
     instagram_ai_copy: bool = True
     # During quiet hours Telegram stays silent, but Instagram keeps posting (paced as above).
     instagram_during_quiet_hours: bool = True
+    # Multi-platform short-video mirror (reuses rendered 9:16 MP4 Reels for YouTube Shorts & TikTok webhook).
+    youtube_shorts_enabled: bool = False
+    youtube_client_id: str = ""
+    youtube_client_secret: str = ""
+    youtube_refresh_token: str = ""
+    tiktok_mirror_enabled: bool = False
+    tiktok_webhook_url: str = ""
+    tiktok_webhook_token: str = ""
+    short_video_daily_cap: int = Field(default=3, ge=0, le=20)
     github_token: str = ""
     github_repository: str = ""
     urgent_post_interval_minutes: int = Field(default=2, ge=0)

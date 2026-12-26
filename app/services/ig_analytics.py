@@ -201,6 +201,9 @@ class InstagramAnalyticsService:
         self.settings = settings
         self.db = db
         self.http = session or requests.Session()
+        self._last_insights_error: str = ""
+        self._insights_ok_count: int = 0
+        self._insights_err_count: int = 0
 
     def _fetch_insights(self, base: str, token: str, media_id: str, media_type: str) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -209,6 +212,7 @@ class InstagramAnalyticsService:
             "reach,saved,shares",
             "reach,saved",
         ]
+        last_err = ""
         for metrics in metric_sets:
             try:
                 resp = self.http.get(
@@ -217,6 +221,13 @@ class InstagramAnalyticsService:
                     timeout=15,
                 )
                 if not resp.ok:
+                    try:
+                        err_obj = (resp.json() or {}).get("error") or {}
+                        msg = str(err_obj.get("message") or resp.text[:160])
+                        code = err_obj.get("code")
+                        last_err = f"HTTP {resp.status_code} (code={code}): {msg}" if code is not None else f"HTTP {resp.status_code}: {msg}"
+                    except Exception:
+                        last_err = f"HTTP {resp.status_code}"
                     continue
                 data = resp.json().get("data") or []
                 for entry in data:
@@ -227,9 +238,15 @@ class InstagramAnalyticsService:
                         if isinstance(val, (int, float)):
                             out[name] = int(val)
                 if out:
+                    self._insights_ok_count += 1
                     return out
-            except Exception:
+            except Exception as exc:
+                last_err = str(exc)[:160]
                 continue
+        if last_err:
+            self._insights_err_count += 1
+            if not self._last_insights_error:
+                self._last_insights_error = last_err
         return out
 
     def collect_and_save(self, *, limit: int = 40) -> dict[str, Any]:
@@ -259,6 +276,10 @@ class InstagramAnalyticsService:
         media_resp.raise_for_status()
         media_items = media_resp.json().get("data") or []
 
+        self._last_insights_error = ""
+        self._insights_ok_count = 0
+        self._insights_err_count = 0
+
         for post in media_items:
             mid = str(post.get("id") or "")
             if not mid:
@@ -266,7 +287,23 @@ class InstagramAnalyticsService:
             ins = self._fetch_insights(base, token, mid, str(post.get("media_type") or ""))
             post.update(ins)
 
+        insights_status = "ok"
+        if media_items and self._insights_ok_count == 0 and self._insights_err_count > 0:
+            err_lower = self._last_insights_error.casefold()
+            if any(k in err_lower for k in ("permission", "10)", "200)", "instagram_manage_insights", "capability", "403")):
+                insights_status = "missing_permission"
+            else:
+                insights_status = "unavailable"
+            log.warning(
+                "instagram_insights_unavailable",
+                status=insights_status,
+                error=self._last_insights_error,
+                hint="Enable instagram_manage_insights permission in Meta Developers and refresh INSTAGRAM_STARS_ACCESS_TOKEN",
+            )
+
         report = analyze_posts_payload(account, media_items)
+        report["insights_status"] = insights_status
+        report["insights_error"] = self._last_insights_error
         # Save compact feedback context in DB so future runs immediately adapt scoring & prompts.
         self.db.save_channel_settings(
             {
@@ -278,6 +315,8 @@ class InstagramAnalyticsService:
                 "top_tags": report["top_tags"],
                 "best_kyiv_hours": report["best_kyiv_hours"],
                 "prompt_context": report["prompt_context"],
+                "insights_status": insights_status,
+                "insights_error": self._last_insights_error,
             },
             key=PERFORMANCE_CONTEXT_KEY,
         )
