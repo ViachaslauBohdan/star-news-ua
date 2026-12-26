@@ -31,7 +31,7 @@ from app.telegram.bot_client import TelegramBotClient
 log = structlog.get_logger()
 
 _VISUAL_PROMISE_RE = re.compile(
-    r"\b(показала|показав|похизувал|опублікувал|засвітил|поділил\w*\s+фото|рідкісн\w*\s+фото|кадр[иі]?\s+з)\b",
+    r"\b(показала|показав|похизувал|опублікувал|засвітил|поділил\w*\s+фото|рідкісн\w*\s+фото|кадр[иі]?\s+з|образ|лук|мінісукн|шубі|вбранн|селфі)\b",
     re.IGNORECASE,
 )
 
@@ -78,6 +78,16 @@ class Publisher:
         media_mode = self._effective_media_mode()
         photo_bytes: bytes | None = None
         album_media: list[bytes] = []
+
+        if (
+            not is_ticket
+            and self.settings.require_proof_photo_for_visual_posts
+            and _VISUAL_PROMISE_RE.search(item.title or "")
+            and not image_url
+        ):
+            log.info("post_skipped_visual_post_without_any_photo", item_id=item_id, title=item.title)
+            self.db.mark_item_status(item_id, ItemStatus.IRRELEVANT)
+            return TelegramPublishResult(sent=False, dry_run=self.settings.dry_run, text="", chat_id=target_chat)
 
         if media_mode == "none":
             image_url = None

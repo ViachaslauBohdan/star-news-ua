@@ -211,6 +211,7 @@ class RewriteService:
             return self._clean_text(strip_emojis(str(value)))
 
         headline, lead = field("headline"), field("lead")
+        headline = re.sub(r"\s*:?\s+у\s+Telegram\s*:\s*", ": ", headline, flags=re.IGNORECASE).strip()
         if not headline or not lead:
             return None
         lines = [f"<b>{self._html(headline)}</b>", self._html(lead)]

@@ -421,6 +421,93 @@ def test_telegram_album_cover_and_portrait_extra_photo_prevent_head_cropping() -
     assert framed_extra.size == (1080, 810)
 
 
+def test_digest_uses_internal_telegram_links_and_dedups_duplicate_stories(tmp_path: Path) -> None:
+    db = Database(tmp_path / "dg2.db")
+    db.migrate()
+    settings = Settings(
+        app_profile="stars",
+        content_scope="stars",
+        telegram_channel_id="@uastarsnews",
+        show_external_source_link=False,
+        db_path=tmp_path / "dg2.db",
+    )
+    digest = DigestService(settings, db)
+    html_out = digest.build_digest_html(
+        "evening",
+        [
+            {
+                "title": "alyona alyona серйозно занедужала просто перед Різдвом",
+                "url": "https://obozrevatel.com/1",
+                "telegram_message_id": 709,
+            },
+            {
+                "title": "Співачка alyona alyona злягла перед Різдвом із високою температурою",
+                "url": "https://blik.ua/2",
+                "telegram_message_id": 710,
+            },
+            {
+                "title": "Jerry Heil у Telegram: випустила новий твір для хору та оркестру",
+                "url": "https://t.me/jerryheil/1",
+                "telegram_message_id": 694,
+            },
+        ],
+    )
+    assert "https://t.me/uastarsnews/709" in html_out
+    assert "https://t.me/uastarsnews/694" in html_out
+    assert "obozrevatel.com" not in html_out
+    assert "blik.ua" not in html_out
+    assert "у Telegram:" not in html_out
+    assert html_out.lower().count("alyona alyona") == 1
+
+
+def test_visual_post_without_any_photo_is_blocked_by_quality_gate(tmp_path: Path) -> None:
+    from app.models import RewriteResult
+    from app.services.publisher import Publisher
+
+    db = Database(tmp_path / "vis.db")
+    db.migrate()
+    item_id = db.insert_discovered_item(
+        NormalizedItem(
+            source_name="Oboz Show",
+            title="Злата Огнєвіч у чорному міні та білій шубі показала образ",
+            url="https://oboz.ua/zlata",
+            canonical_url="https://oboz.ua/zlata",
+            category="social",
+            fingerprint="vis-1",
+            similarity_key="zlata mini",
+        ),
+        status=ItemStatus.READY,
+    )
+    pub = Publisher(
+        Settings(
+            telegram_channel_id="@uastarsnews",
+            dry_run=True,
+            auto_publish=True,
+            require_proof_photo_for_visual_posts=True,
+            db_path=tmp_path / "vis.db",
+        ),
+        db,
+    )
+    item = NormalizedItem(
+        source_name="Oboz Show",
+        title="Злата Огнєвіч у чорному міні та білій шубі показала образ",
+        url="https://oboz.ua/zlata",
+        canonical_url="https://oboz.ua/zlata",
+        category="social",
+        fingerprint="vis-1",
+        similarity_key="zlata mini",
+    )
+    rw = RewriteResult(
+        hook=item.title,
+        text="<b>Злата Огнєвіч у чорному міні та білій шубі показала образ</b>\n\nСпівачка поєднала чорну мінісукню з білою шубою для зимових вечірок.",
+        short_title=item.title,
+        hashtags=[],
+    )
+    res = asyncio.run(pub.publish(item_id, item, rw))
+    assert res.sent is False and res.text == ""
+
+
+
 
 
 

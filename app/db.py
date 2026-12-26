@@ -1682,6 +1682,7 @@ class Database:
             rows = conn.execute(
                 f"""
                 SELECT pp.id, pp.published_at, pp.category, pp.source_name,
+                       pp.telegram_message_id, pp.telegram_chat_id, pp.artist_main,
                        di.title, di.url, di.canonical_url, di.relevance_score
                 FROM published_posts pp
                 INNER JOIN discovered_items di ON di.id = pp.discovered_item_id

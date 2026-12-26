@@ -65,6 +65,7 @@ jobs:
       AFFILIATE_PARAMS_JSON: ${{ vars.AFFILIATE_PARAMS_JSON || '{"concert.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"karabas.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"kontramarka.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"ticketsbox.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.eu":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.pl":{"utm_source":"uastarsnews","utm_medium":"telegram"}}' }}
       APP_PROFILE: stars
       CONTENT_SCOPE: stars
+      SHOW_EXTERNAL_SOURCE_LINK: "false"
       DRY_RUN: "false"
       AUTO_PUBLISH: "true"
     steps:

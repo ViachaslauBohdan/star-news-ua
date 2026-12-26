@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import UTC, datetime
+
+from rapidfuzz import fuzz
 
 from app.config import Settings
 from app.db import Database
@@ -42,15 +45,39 @@ class DigestService:
             brand = '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>'
 
         bullets: list[str] = []
-        for row in items[:6]:
-            title = truncate(_clean_source_headline(str(row.get("title") or "")), 105)
-            url = str(row.get("url") or "").strip()
+        seen_titles: list[str] = []
+        seen_artists: set[str] = set()
+        channel_handle = (self.settings.telegram_channel_id or "").strip().lstrip("@")
+        for row in items:
+            raw_title = re.sub(r"\s*:?\s+у\s+Telegram\s*:\s*", ": ", str(row.get("title") or ""), flags=re.IGNORECASE)
+            title = truncate(_clean_source_headline(raw_title), 105)
             if not title:
                 continue
-            if url:
-                bullets.append(f'▪️ <a href="{html.escape(url, quote=True)}">{html.escape(title)}</a>')
+            artist = str(row.get("artist_main") or "").strip().casefold()
+            if artist and artist in seen_artists:
+                continue
+            title_low = title.casefold()
+            if any(fuzz.token_set_ratio(title_low, prev) >= 50 for prev in seen_titles):
+                continue
+            seen_titles.append(title_low)
+            if artist:
+                seen_artists.add(artist)
+
+            msg_id = row.get("telegram_message_id")
+            url = str(row.get("url") or "").strip()
+            if msg_id and channel_handle and (not is_news or not self.settings.show_external_source_link):
+                link = f"https://t.me/{channel_handle}/{msg_id}"
+            elif not is_news and not self.settings.show_external_source_link:
+                link = ""
+            else:
+                link = url
+
+            if link:
+                bullets.append(f'▪️ <a href="{html.escape(link, quote=True)}">{html.escape(title)}</a>')
             else:
                 bullets.append(f"▪️ {html.escape(title)}")
+            if len(bullets) >= 6:
+                break
 
         if not bullets:
             return ""
