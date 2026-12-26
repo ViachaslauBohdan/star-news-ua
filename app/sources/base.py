@@ -209,6 +209,9 @@ class BaseSource(ABC):
     def extract_page_metadata(self, url: str) -> dict:
         if not url or url.startswith("javascript:"):
             return {}
+        lower_url = url.casefold()
+        if any(host in lower_url for host in ("youtube.com/", "youtu.be/", "t.me/", "instagram.com/", "tiktok.com/")):
+            return {}
         try:
             soup = self.soup(url)
         except Exception as exc:

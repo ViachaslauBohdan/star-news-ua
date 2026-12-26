@@ -129,6 +129,13 @@ class MonetizationService:
                         button_label=cta_label,
                         show_button=bool(cta_url),
                     )
+                    if not (result.sent or result.dry_run):
+                        log.warning("ad_campaign_send_failed", campaign_id=campaign["id"], advertiser=campaign["advertiser"])
+                        return {
+                            "published_ads": published_count,
+                            "deleted_ads": deleted_count,
+                            "top_hold_active": self.is_top_hold_active(now=ref),
+                        }
                     delete_hours = campaign.get("delete_after_hours")
                     delete_at = (
                         (ref + timedelta(hours=int(delete_hours))).isoformat()
@@ -174,6 +181,15 @@ class MonetizationService:
         if organic_count == 0 or organic_count % cadence != 0:
             return False
 
+        # Prevent repeating cross-promo on every 5-min cron tick while organic_count stays on the same milestone.
+        last_cp = self.db.last_special_post_at("cross_promo")
+        if last_cp is not None:
+            last_org = self.db.last_published_post_at()
+            if (last_org is not None and last_cp >= last_org) or (
+                datetime.now(UTC) - last_cp.astimezone(UTC) < timedelta(hours=6)
+            ):
+                return False
+
         target_chat = self._target_chat()
         if not target_chat:
             return False
@@ -202,6 +218,11 @@ class MonetizationService:
             f"{html.escape(pitch)}\n\n"
             f'👉 <a href="{html.escape(sister_url, quote=True)}">{html.escape(handle_clean)}</a> · {brand}'
         )
+        if not self.settings.post_emojis:
+            from app.utils.text import strip_emojis
+
+            text = strip_emojis(text)
+            cta_label = strip_emojis(cta_label)
         result = await self.client.send_message(
             target_chat,
             text,
@@ -209,6 +230,8 @@ class MonetizationService:
             button_label=cta_label,
             show_button=True,
         )
+        if not (result.sent or result.dry_run):
+            return False
         self.db.record_special_post(
             telegram_message_id=result.message_id,
             telegram_chat_id=result.chat_id or target_chat,

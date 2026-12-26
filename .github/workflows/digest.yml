@@ -24,6 +24,7 @@ permissions:
 jobs:
   digest-news:
     name: Daily Digest TOPNEWS UA
+    if: ${{ github.event.inputs.slot != 'afisha' }}
     runs-on: ubuntu-latest
     environment: "ua stars"
     timeout-minutes: 5
@@ -32,6 +33,7 @@ jobs:
       TELEGRAM_CHANNEL_ID: "@topnewsuaUKR"
       DATABASE_URL: ${{ secrets.SUPABASE_NEWS_DATABASE_URL }}
       AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
+      SISTER_CHANNEL_HANDLE: "@uastarsnews"
       APP_PROFILE: news
       CONTENT_SCOPE: ukraine_news
       DRY_RUN: "false"
@@ -62,6 +64,7 @@ jobs:
       TELEGRAM_CHANNEL_ID: "@uastarsnews"
       DATABASE_URL: ${{ secrets.DATABASE_URL_STARS }}
       AD_CONTACT_HANDLE: ${{ vars.AD_CONTACT_HANDLE }}
+      SISTER_CHANNEL_HANDLE: "@topnewsuaUKR"
       AFFILIATE_PARAMS_JSON: ${{ vars.AFFILIATE_PARAMS_JSON || '{"concert.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"karabas.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"kontramarka.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"ticketsbox.com":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.ua":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.eu":{"utm_source":"uastarsnews","utm_medium":"telegram"},"mticket.pl":{"utm_source":"uastarsnews","utm_medium":"telegram"}}' }}
       APP_PROFILE: stars
       CONTENT_SCOPE: stars

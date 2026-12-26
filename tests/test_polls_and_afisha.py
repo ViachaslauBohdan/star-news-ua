@@ -811,6 +811,54 @@ def test_bugfix_regressions_db_relevance_html_caption_and_llm(tmp_path: Path) ->
     assert model == "gemini-3.5-flash-lite"
 
 
+def test_cross_promo_does_not_spam_on_same_milestone_and_skips_youtube_meta(tmp_path: Path) -> None:
+    from app.services.monetization import MonetizationService
+    from app.sources.base import BaseSource, SourceConfig
+
+    # 1. HTML metadata fetcher skips youtube.com links to avoid Google 429 CAPTCHA
+    class DummySource(BaseSource):
+        def fetch_items(self):
+            return []
+
+    src = DummySource(SourceConfig(name="BBC Ukraine", base_url="https://www.bbc.com/ukrainian", type="news_html"))
+    assert src.extract_page_metadata("https://www.youtube.com/watch?v=TCfF5WqSTmc") == {}
+    assert src.extract_page_metadata("https://youtu.be/abc123") == {}
+
+    # 2. Cross-promo fires ONCE on milestone (organic_count == 2) and does NOT spam on next 5-min tick
+    db = Database(tmp_path / "cp.db")
+    db.migrate()
+    for i in range(2):
+        iid = db.insert_discovered_item(
+            NormalizedItem(
+                source_name="Oboz",
+                title=f"Post {i}",
+                url=f"https://oboz.ua/{i}",
+                canonical_url=f"https://oboz.ua/{i}",
+                category="social",
+                fingerprint=f"cp-{i}",
+                similarity_key=f"cp {i}",
+            ),
+            status=ItemStatus.PUBLISHED,
+        )
+        db.insert_published_post(iid, 10 + i, "@uastarsnews", f"Post {i}", "social", None, "Oboz")
+
+    settings = Settings(
+        db_path=tmp_path / "cp.db",
+        telegram_channel_id="@uastarsnews",
+        sister_channel_handle="@topnewsuaUKR",
+        cross_promo_every_n_posts=2,
+        dry_run=False,
+        auto_publish=True,
+    )
+    fake = _FakeTelegramClient()
+    mon = MonetizationService(settings, db, client=fake)
+
+    assert asyncio.run(mon.maybe_publish_cross_promo()) is True
+    assert asyncio.run(mon.maybe_publish_cross_promo()) is False
+    assert len(fake.messages) == 1
+
+
+
 
 
 

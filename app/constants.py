@@ -611,7 +611,7 @@ DEFAULT_SOURCES = [
         "name": "Censor.NET News",
         "base_url": "https://censor.net/ua/news/all",
         "type": "news_html",
-        "group": "news",
+        "group": "news_disabled",
         "enabled": 0,
         "priority": 74,
         "credibility_score": 70,

@@ -31,6 +31,30 @@ export type SourceRow = {
 
 export type RecentPost = { published_at: string; category: string | null; published_text: string };
 
+export type AdCampaignRow = {
+  id: number;
+  advertiser: string;
+  format_type: string;
+  price_uah: number;
+  scheduled_at: string;
+  top_hold_minutes: number;
+  delete_after_hours: number | null;
+  status: string;
+  published_at: string | null;
+  delete_at: string | null;
+  cta_url: string | null;
+  text_html: string;
+};
+
+export type PerformanceSummary = {
+  updated_at?: string;
+  account?: { username?: string; followers?: number; media_count?: number };
+  totals?: { analyzed_posts?: number; likes?: number; shares?: number; saved?: number; reach?: number };
+  boost_entities?: string[];
+  insights_status?: string;
+  insights_error?: string;
+};
+
 async function ensureSettingsTable(sql: postgres.Sql) {
   await sql`
     CREATE TABLE IF NOT EXISTS channel_settings (
@@ -44,8 +68,9 @@ export async function loadChannel(channel: ChannelId) {
   const sql = sqlFor(channel);
   await ensureSettingsTable(sql);
 
-  const [settingsRows, sources, metrics, posts, today] = await Promise.all([
+  const [settingsRows, perfRows, sources, metrics, posts, today, adsRows, organicTotalRows] = await Promise.all([
     sql<{ value: string; updated_at: string }[]>`SELECT value, updated_at FROM channel_settings WHERE key = 'config'`,
+    sql<{ value: string }[]>`SELECT value FROM channel_settings WHERE key = 'performance_context'`.catch(() => []),
     sql<{ name: string; base_url: string; type: string; enabled: boolean; priority: number }[]>`
       SELECT name, base_url, type, enabled, priority FROM sources ORDER BY priority DESC, name`,
     sql<{ source_name: string; status: string; fetched: number; relevant: number; queued: number; fetch_error: string; recorded_at: string }[]>`
@@ -60,6 +85,15 @@ export async function loadChannel(channel: ChannelId) {
       WHERE post_type = 'organic' AND published_at >= ${new Date(Date.now() - 24 * 3600 * 1000).toISOString()}`.catch(
       () => [{ n: 0 }],
     ),
+    sql<AdCampaignRow[]>`
+      SELECT id, advertiser, format_type, price_uah, scheduled_at, top_hold_minutes,
+             delete_after_hours, status, published_at, delete_at, cta_url, text_html
+      FROM ad_campaigns
+      WHERE channel_profile = ${channel}
+      ORDER BY id DESC
+      LIMIT 15`.catch(() => []),
+    sql<{ n: number }[]>`
+      SELECT COUNT(*)::int AS n FROM published_posts WHERE post_type = 'organic'`.catch(() => [{ n: 0 }]),
   ]);
 
   let saved: Partial<ChannelConfig> | null = null;
@@ -67,6 +101,12 @@ export async function loadChannel(channel: ChannelId) {
     saved = settingsRows[0] ? JSON.parse(settingsRows[0].value) : null;
   } catch {
     saved = null;
+  }
+  let performance: PerformanceSummary | null = null;
+  try {
+    performance = perfRows[0] ? JSON.parse(perfRows[0].value) : null;
+  } catch {
+    performance = null;
   }
 
   const byName = new Map(metrics.map((m) => [m.source_name, m]));
@@ -93,7 +133,47 @@ export async function loadChannel(channel: ChannelId) {
     sources: sourceRows,
     recentPosts: posts,
     postsLast24h: today[0]?.n ?? 0,
+    organicTotal: organicTotalRows[0]?.n ?? 0,
+    ads: adsRows,
+    performance,
   };
+}
+
+export type NewAdInput = {
+  advertiser: string;
+  format_type: "1/24" | "2/48" | "permanent";
+  price_uah: number;
+  scheduled_at: string;
+  text_html: string;
+  cta_label?: string;
+  cta_url?: string;
+  image_url?: string;
+};
+
+export async function createAdCampaign(channel: ChannelId, input: NewAdInput) {
+  const sql = sqlFor(channel);
+  const topHold = input.format_type === "2/48" ? 120 : 60;
+  const deleteAfter = input.format_type === "1/24" ? 24 : input.format_type === "2/48" ? 48 : null;
+  const now = new Date().toISOString();
+  await sql`
+    INSERT INTO ad_campaigns (
+      channel_profile, advertiser, format_type, text_html, image_url,
+      cta_label, cta_url, price_uah, scheduled_at, top_hold_minutes,
+      delete_after_hours, status, created_at
+    ) VALUES (
+      ${channel}, ${input.advertiser}, ${input.format_type}, ${input.text_html},
+      ${input.image_url || null}, ${input.cta_label || null}, ${input.cta_url || null},
+      ${input.price_uah}, ${input.scheduled_at}, ${topHold}, ${deleteAfter},
+      'scheduled', ${now}
+    )`;
+}
+
+export async function cancelAdCampaign(channel: ChannelId, id: number) {
+  const sql = sqlFor(channel);
+  await sql`
+    UPDATE ad_campaigns
+    SET status = 'cancelled'
+    WHERE id = ${id} AND channel_profile = ${channel} AND status = 'scheduled'`;
 }
 
 export async function saveChannelConfig(channel: ChannelId, config: ChannelConfig) {

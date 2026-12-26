@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { CHANNELS, isChannelId, mergeConfig } from "@/lib/channels";
 import { loadChannel } from "@/lib/db";
 import { logout } from "../login/actions";
+import AdManager from "./AdManager";
 import SettingsForm from "./SettingsForm";
 
 export const dynamic = "force-dynamic";
@@ -54,14 +55,24 @@ export default async function ChannelPage({ params }: { params: Promise<{ channe
           <pre>{loadError}</pre>
         </div>
       ) : (
-        <SettingsForm
-          channelId={id}
-          initial={mergeConfig(channel, data.saved)}
-          defaults={channel.defaults}
-          sources={data.sources}
-          savedAt={data.savedAt}
-          recentPosts={data.recentPosts}
-        />
+        <>
+          <AdManager
+            channelId={id}
+            channelTitle={channel.title}
+            channelHandle={channel.handle}
+            organicTotal={data.organicTotal}
+            ads={data.ads}
+            performance={data.performance}
+          />
+          <SettingsForm
+            channelId={id}
+            initial={mergeConfig(channel, data.saved)}
+            defaults={channel.defaults}
+            sources={data.sources}
+            savedAt={data.savedAt}
+            recentPosts={data.recentPosts}
+          />
+        </>
       )}
     </main>
   );
