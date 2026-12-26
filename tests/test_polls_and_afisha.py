@@ -858,6 +858,70 @@ def test_cross_promo_does_not_spam_on_same_milestone_and_skips_youtube_meta(tmp_
     assert len(fake.messages) == 1
 
 
+def test_cpa_offer_rotation_respects_daily_cap_quiet_hours_and_round_robin(tmp_path: Path) -> None:
+    from app.services.monetization import CPA_OFFERS_KEY, MonetizationService
+
+    db = Database(tmp_path / "cpa.db")
+    db.migrate()
+    db.save_channel_settings(
+        {
+            "enabled": True,
+            "daily_cap": 1,
+            "min_interval_hours": 10,
+            "offers": [
+                {
+                    "id": "rev",
+                    "title": "Revolut 40€",
+                    "text_html": "<b>Revolut для українців у ЄС</b> — відкрий картку безкоштовно.",
+                    "cta_label": "Отримати бонус ↗️",
+                    "cta_url": "https://revolut.com/referral/test123",
+                    "active": True,
+                },
+                {
+                    "id": "tickets",
+                    "title": "Квитки Варшава",
+                    "text_html": "<b>Концерти українських зірок у Польщі</b> — бронюй місця.",
+                    "cta_label": "Дивитись квитки ↗️",
+                    "cta_url": "https://ticketsbox.com/?utm_source=uastarsnews",
+                    "active": True,
+                },
+            ],
+        },
+        key=CPA_OFFERS_KEY,
+    )
+
+    settings = Settings(
+        db_path=tmp_path / "cpa.db",
+        telegram_channel_id="@uastarsnews",
+        dry_run=False,
+        auto_publish=True,
+    )
+    fake = _FakeTelegramClient()
+    mon = MonetizationService(settings, db, client=fake)
+
+    # Quiet hours (02:00 UTC = 04:00 Kyiv) -> skipped
+    quiet_res = asyncio.run(mon.maybe_publish_cpa_offer(now=datetime(2026, 12, 26, 2, 0, tzinfo=UTC)))
+    assert quiet_res["published"] is False and quiet_res["reason"] == "quiet_hours"
+
+    # Daytime (12:00 UTC = 14:00 Kyiv) -> publishes offer 0 (Revolut)
+    day_res = asyncio.run(mon.maybe_publish_cpa_offer(now=datetime(2026, 12, 26, 12, 0, tzinfo=UTC)))
+    assert day_res["published"] is True
+    assert day_res["title"] == "Revolut 40€"
+    assert len(fake.messages) == 1
+    assert fake.messages[0]["source_url"] == "https://revolut.com/referral/test123"
+
+    # Same day -> blocked by daily cap = 1
+    cap_res = asyncio.run(mon.maybe_publish_cpa_offer(now=datetime(2026, 12, 26, 16, 0, tzinfo=UTC)))
+    assert cap_res["published"] is False and cap_res["reason"] == "daily_cap_reached"
+
+    # Next day -> rotates to offer 1 (Квитки Варшава)
+    next_day = asyncio.run(mon.maybe_publish_cpa_offer(now=datetime(2026, 12, 27, 12, 0, tzinfo=UTC)))
+    assert next_day["published"] is True
+    assert next_day["title"] == "Квитки Варшава"
+    assert len(fake.messages) == 2
+
+
+
 
 
 

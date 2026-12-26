@@ -4,7 +4,14 @@ import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { SESSION_COOKIE, isValidSession } from "@/lib/auth";
 import { CHANNELS, isChannelId, mergeConfig, type ChannelConfig } from "@/lib/channels";
-import { cancelAdCampaign, createAdCampaign, saveChannelConfig, type NewAdInput } from "@/lib/db";
+import {
+  cancelAdCampaign,
+  createAdCampaign,
+  saveChannelConfig,
+  saveCpaOffers,
+  type CpaOffersConfig,
+  type NewAdInput,
+} from "@/lib/db";
 
 export type SaveResult = { ok: boolean; message: string; at?: string };
 
@@ -56,6 +63,7 @@ export async function scheduleAd(channelId: string, input: NewAdInput): Promise<
       cta_label: input.cta_label?.trim() || undefined,
       cta_url: input.cta_url?.trim() || undefined,
       image_url: input.image_url?.trim() || undefined,
+      mirror_to_instagram: Boolean(input.mirror_to_instagram),
     });
   } catch (error) {
     return { ok: false, message: `Помилка бронювання: ${(error as Error).message}` };
@@ -76,4 +84,36 @@ export async function cancelAd(channelId: string, id: number): Promise<SaveResul
   }
   revalidatePath(`/${channelId}`);
   return { ok: true, message: "Бронювання скасовано." };
+}
+
+export async function updateCpaOffers(channelId: string, cfg: CpaOffersConfig): Promise<SaveResult> {
+  if (!(await isValidSession((await cookies()).get(SESSION_COOKIE)?.value))) {
+    return { ok: false, message: "Сесія завершилась, увійдіть знову." };
+  }
+  if (!isChannelId(channelId)) return { ok: false, message: "Невідомий канал." };
+  const clean: CpaOffersConfig = {
+    enabled: Boolean(cfg.enabled),
+    daily_cap: Math.max(1, Math.min(3, Math.round(Number(cfg.daily_cap) || 1))),
+    min_interval_hours: Math.max(4, Math.min(24, Math.round(Number(cfg.min_interval_hours) || 10))),
+    last_index: typeof cfg.last_index === "number" ? cfg.last_index : undefined,
+    offers: (cfg.offers || [])
+      .filter((o) => o && typeof o.text_html === "string" && o.text_html.trim().length > 0)
+      .slice(0, 10)
+      .map((o, idx) => ({
+        id: (o.id || `offer_${idx + 1}`).slice(0, 40),
+        title: (o.title || `Оффер #${idx + 1}`).trim().slice(0, 80),
+        text_html: o.text_html.trim().slice(0, 2000),
+        cta_label: (o.cta_label || "Отримати ↗️").trim().slice(0, 60),
+        cta_url: (o.cta_url || "").trim().slice(0, 500),
+        image_url: (o.image_url || "").trim().slice(0, 500) || undefined,
+        active: Boolean(o.active),
+      })),
+  };
+  try {
+    await saveCpaOffers(channelId, clean);
+  } catch (error) {
+    return { ok: false, message: `Не вдалося зберегти оффери: ${(error as Error).message}` };
+  }
+  revalidatePath(`/${channelId}`);
+  return { ok: true, message: "CPA/реферальні оффери збережено. Бот монетизуватиме вільні слоти автоматично." };
 }

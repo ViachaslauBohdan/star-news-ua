@@ -11,8 +11,11 @@ import structlog
 from app.config import Settings
 from app.db import Database
 from app.telegram.bot_client import TelegramBotClient
+from app.utils.dates import KYIV_TZ
 
 log = structlog.get_logger()
+
+CPA_OFFERS_KEY = "cpa_offers"
 
 TICKET_DOMAINS = (
     "concert.ua",
@@ -158,12 +161,31 @@ class MonetizationService:
                         source_name=f"Ad: {campaign['advertiser']}",
                     )
                     published_count += 1
+                    ig_ad_id = None
+                    if campaign.get("mirror_to_instagram") and campaign.get("image_url") and self.settings.instagram_enabled and not self.settings.dry_run:
+                        try:
+                            from app.services.instagram import InstagramMirror, to_instagram_jpeg
+                            from app.telegram.bot_client import _plain_text_fallback
+
+                            ig = InstagramMirror(self.settings, self.db)
+                            if ig.enabled:
+                                ig._load_token()
+                                raw_img = ig._download(str(campaign["image_url"]))
+                                jpeg = to_instagram_jpeg(raw_img)
+                                pub_url = ig._host_media(900000 + int(campaign["id"]), jpeg, suffix="ad.jpg")
+                                ig_caption = _plain_text_fallback(str(campaign["text_html"]))
+                                if cta_url:
+                                    ig_caption = f"{ig_caption}\n\n🔗 {cta_url}"
+                                ig_ad_id = ig._publish_single(pub_url, ig_caption[:2100])
+                        except Exception as ig_exc:
+                            log.warning("ad_campaign_instagram_mirror_failed", campaign_id=campaign["id"], error=str(ig_exc)[:250])
                     log.info(
                         "ad_campaign_published",
                         campaign_id=campaign["id"],
                         advertiser=campaign["advertiser"],
                         format_type=campaign["format_type"],
                         price_uah=campaign["price_uah"],
+                        ig_media_id=ig_ad_id,
                     )
 
         return {
@@ -241,6 +263,80 @@ class MonetizationService:
             source_name=f"CrossPromo:{handle_clean}",
         )
         return True
+
+    async def maybe_publish_cpa_offer(self, now: datetime | None = None) -> dict[str, Any]:
+        """Auto-monetize unsold ad inventory with rotating CPA/referral offers (e.g. Revolut, tickets, courses)."""
+        ref = (now or datetime.now(UTC)).astimezone(UTC)
+        cfg = self.db.get_channel_settings(CPA_OFFERS_KEY) or {}
+        if not cfg.get("enabled"):
+            return {"published": False, "reason": "disabled"}
+
+        offers = [
+            o
+            for o in (cfg.get("offers") or [])
+            if isinstance(o, dict) and o.get("active", True) and str(o.get("text_html") or "").strip()
+        ]
+        if not offers:
+            return {"published": False, "reason": "no_active_offers"}
+
+        if self.is_top_hold_active(now=ref):
+            return {"published": False, "reason": "paid_ad_top_hold_active"}
+
+        kyiv_now = ref.astimezone(KYIV_TZ)
+        if kyiv_now.hour >= 23 or kyiv_now.hour < 8:
+            return {"published": False, "reason": "quiet_hours"}
+
+        daily_cap = max(1, min(int(cfg.get("daily_cap") or 1), 3))
+        today_kyiv = kyiv_now.strftime("%Y-%m-%d")
+        if self.db.special_post_count_today("cpa_offer", today_kyiv) >= daily_cap:
+            return {"published": False, "reason": "daily_cap_reached"}
+
+        min_gap_h = max(4, int(cfg.get("min_interval_hours") or 10))
+        last_at = self.db.last_special_post_at("cpa_offer")
+        if last_at is not None and (ref - last_at.astimezone(UTC)) < timedelta(hours=min_gap_h):
+            return {"published": False, "reason": "cooldown_active"}
+
+        target_chat = self._target_chat()
+        if not target_chat:
+            return {"published": False, "reason": "missing_target_chat"}
+
+        last_idx = int(cfg.get("last_index") if cfg.get("last_index") is not None else -1)
+        next_idx = (last_idx + 1) % len(offers)
+        offer = offers[next_idx]
+        text = str(offer.get("text_html") or "").strip()
+        cta_url = str(offer.get("cta_url") or "").strip() or None
+        cta_label = str(offer.get("cta_label") or "").strip() or ("Детальніше ↗️" if cta_url else None)
+        image_url = str(offer.get("image_url") or "").strip() or None
+        if not self.settings.post_emojis:
+            from app.utils.text import strip_emojis
+
+            text = strip_emojis(text)
+            if cta_label:
+                cta_label = strip_emojis(cta_label)
+
+        result = await self.client.send_message(
+            target_chat,
+            text,
+            source_url=cta_url,
+            image_url=image_url,
+            button_label=cta_label,
+            show_button=bool(cta_url),
+        )
+        if not (result.sent or result.dry_run):
+            return {"published": False, "reason": "send_failed"}
+
+        self.db.record_special_post(
+            telegram_message_id=result.message_id,
+            telegram_chat_id=result.chat_id or target_chat,
+            published_text=text,
+            post_type="cpa_offer",
+            category="money",
+            source_name=f"CPA:{str(offer.get('title') or offer.get('id') or 'offer')[:40]}",
+        )
+        cfg["last_index"] = next_idx
+        self.db.save_channel_settings(cfg, key=CPA_OFFERS_KEY)
+        log.info("cpa_offer_published", title=offer.get("title"), idx=next_idx, message_id=result.message_id)
+        return {"published": True, "title": offer.get("title"), "message_id": result.message_id}
 
     def format_ad_slot_pitch(self) -> str:
         contact = (self.settings.ad_contact_handle or "").strip()

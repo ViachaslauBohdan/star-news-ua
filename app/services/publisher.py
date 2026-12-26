@@ -172,6 +172,7 @@ class Publisher:
             await self.polls.maybe_publish_poll(item, result.chat_id or target_chat)
         await self._maybe_publish_ad_slot(target_chat)
         await self._maybe_publish_cross_promo()
+        await self.monetization.maybe_publish_cpa_offer()
         return result
 
     async def _maybe_publish_cross_promo(self) -> None:

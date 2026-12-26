@@ -44,6 +44,25 @@ export type AdCampaignRow = {
   delete_at: string | null;
   cta_url: string | null;
   text_html: string;
+  mirror_to_instagram?: boolean;
+};
+
+export type CpaOffer = {
+  id: string;
+  title: string;
+  text_html: string;
+  cta_label: string;
+  cta_url: string;
+  image_url?: string;
+  active: boolean;
+};
+
+export type CpaOffersConfig = {
+  enabled: boolean;
+  daily_cap: number;
+  min_interval_hours: number;
+  last_index?: number;
+  offers: CpaOffer[];
 };
 
 export type PerformanceSummary = {
@@ -68,9 +87,10 @@ export async function loadChannel(channel: ChannelId) {
   const sql = sqlFor(channel);
   await ensureSettingsTable(sql);
 
-  const [settingsRows, perfRows, sources, metrics, posts, today, adsRows, organicTotalRows] = await Promise.all([
+  const [settingsRows, perfRows, cpaRows, sources, metrics, posts, today, adsRows, organicTotalRows] = await Promise.all([
     sql<{ value: string; updated_at: string }[]>`SELECT value, updated_at FROM channel_settings WHERE key = 'config'`,
     sql<{ value: string }[]>`SELECT value FROM channel_settings WHERE key = 'performance_context'`.catch(() => []),
+    sql<{ value: string }[]>`SELECT value FROM channel_settings WHERE key = 'cpa_offers'`.catch(() => []),
     sql<{ name: string; base_url: string; type: string; enabled: boolean; priority: number }[]>`
       SELECT name, base_url, type, enabled, priority FROM sources ORDER BY priority DESC, name`,
     sql<{ source_name: string; status: string; fetched: number; relevant: number; queued: number; fetch_error: string; recorded_at: string }[]>`
@@ -108,6 +128,21 @@ export async function loadChannel(channel: ChannelId) {
   } catch {
     performance = null;
   }
+  let cpaOffers: CpaOffersConfig = { enabled: false, daily_cap: 1, min_interval_hours: 10, offers: [] };
+  try {
+    if (cpaRows[0]) {
+      const parsed = JSON.parse(cpaRows[0].value);
+      cpaOffers = {
+        enabled: Boolean(parsed.enabled),
+        daily_cap: Number(parsed.daily_cap) || 1,
+        min_interval_hours: Number(parsed.min_interval_hours) || 10,
+        last_index: typeof parsed.last_index === "number" ? parsed.last_index : undefined,
+        offers: Array.isArray(parsed.offers) ? parsed.offers : [],
+      };
+    }
+  } catch {
+    // keep default
+  }
 
   const byName = new Map(metrics.map((m) => [m.source_name, m]));
   const sourceRows: SourceRow[] = sources.map((s) => {
@@ -136,6 +171,7 @@ export async function loadChannel(channel: ChannelId) {
     organicTotal: organicTotalRows[0]?.n ?? 0,
     ads: adsRows,
     performance,
+    cpaOffers,
   };
 }
 
@@ -148,6 +184,7 @@ export type NewAdInput = {
   cta_label?: string;
   cta_url?: string;
   image_url?: string;
+  mirror_to_instagram?: boolean;
 };
 
 export async function createAdCampaign(channel: ChannelId, input: NewAdInput) {
@@ -155,17 +192,30 @@ export async function createAdCampaign(channel: ChannelId, input: NewAdInput) {
   const topHold = input.format_type === "2/48" ? 120 : 60;
   const deleteAfter = input.format_type === "1/24" ? 24 : input.format_type === "2/48" ? 48 : null;
   const now = new Date().toISOString();
+  await sql`ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS mirror_to_instagram BOOLEAN NOT NULL DEFAULT FALSE`.catch(
+    () => {},
+  );
   await sql`
     INSERT INTO ad_campaigns (
       channel_profile, advertiser, format_type, text_html, image_url,
       cta_label, cta_url, price_uah, scheduled_at, top_hold_minutes,
-      delete_after_hours, status, created_at
+      delete_after_hours, status, mirror_to_instagram, created_at
     ) VALUES (
       ${channel}, ${input.advertiser}, ${input.format_type}, ${input.text_html},
       ${input.image_url || null}, ${input.cta_label || null}, ${input.cta_url || null},
       ${input.price_uah}, ${input.scheduled_at}, ${topHold}, ${deleteAfter},
-      'scheduled', ${now}
+      'scheduled', ${Boolean(input.mirror_to_instagram)}, ${now}
     )`;
+}
+
+export async function saveCpaOffers(channel: ChannelId, cfg: CpaOffersConfig) {
+  const sql = sqlFor(channel);
+  await ensureSettingsTable(sql);
+  const value = JSON.stringify(cfg);
+  const now = new Date().toISOString();
+  await sql`
+    INSERT INTO channel_settings (key, value, updated_at) VALUES ('cpa_offers', ${value}, ${now})
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`;
 }
 
 export async function cancelAdCampaign(channel: ChannelId, id: number) {

@@ -63,6 +63,7 @@ export default async function ChannelPage({ params }: { params: Promise<{ channe
             organicTotal={data.organicTotal}
             ads={data.ads}
             performance={data.performance}
+            initialCpa={data.cpaOffers}
           />
           <SettingsForm
             channelId={id}

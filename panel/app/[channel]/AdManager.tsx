@@ -2,8 +2,8 @@
 
 import { useState, useTransition } from "react";
 import type { ChannelId } from "@/lib/channels";
-import type { AdCampaignRow, PerformanceSummary } from "@/lib/db";
-import { cancelAd, scheduleAd } from "./actions";
+import type { AdCampaignRow, CpaOffer, CpaOffersConfig, PerformanceSummary } from "@/lib/db";
+import { cancelAd, scheduleAd, updateCpaOffers } from "./actions";
 
 type Props = {
   channelId: ChannelId;
@@ -12,6 +12,7 @@ type Props = {
   organicTotal: number;
   ads: AdCampaignRow[];
   performance: PerformanceSummary | null;
+  initialCpa: CpaOffersConfig;
 };
 
 const FORMAT_INFO = {
@@ -27,6 +28,7 @@ export default function AdManager({
   organicTotal,
   ads,
   performance,
+  initialCpa,
 }: Props) {
   const [advertiser, setAdvertiser] = useState("");
   const [formatType, setFormatType] = useState<"1/24" | "2/48" | "permanent">("1/24");
@@ -40,6 +42,13 @@ export default function AdManager({
   const [ctaLabel, setCtaLabel] = useState("");
   const [ctaUrl, setCtaUrl] = useState("");
   const [imageUrl, setImageUrl] = useState("");
+  const [mirrorIg, setMirrorIg] = useState(false);
+  const [cpa, setCpa] = useState<CpaOffersConfig>(initialCpa);
+  const [newOfferTitle, setNewOfferTitle] = useState("");
+  const [newOfferText, setNewOfferText] = useState("");
+  const [newOfferCtaLabel, setNewOfferCtaLabel] = useState("Отримати бонус ↗️");
+  const [newOfferCtaUrl, setNewOfferCtaUrl] = useState("");
+  const [cpaStatus, setCpaStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -86,6 +95,7 @@ export default function AdManager({
         cta_label: ctaLabel,
         cta_url: ctaUrl,
         image_url: imageUrl,
+        mirror_to_instagram: mirrorIg,
       });
       setStatusMsg({ ok: res.ok, text: res.message });
       if (res.ok) {
@@ -94,8 +104,35 @@ export default function AdManager({
         setCtaLabel("");
         setCtaUrl("");
         setImageUrl("");
+        setMirrorIg(false);
       }
     });
+  }
+
+  function saveCpa(next: CpaOffersConfig) {
+    setCpa(next);
+    setCpaStatus(null);
+    startTransition(async () => {
+      const res = await updateCpaOffers(channelId, next);
+      setCpaStatus({ ok: res.ok, text: res.message });
+    });
+  }
+
+  function addCpaOffer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newOfferText.trim()) return;
+    const offer: CpaOffer = {
+      id: `offer_${Date.now()}`,
+      title: newOfferTitle.trim() || "Реферальний оффер",
+      text_html: newOfferText.trim(),
+      cta_label: newOfferCtaLabel.trim() || "Детальніше ↗️",
+      cta_url: newOfferCtaUrl.trim(),
+      active: true,
+    };
+    saveCpa({ ...cpa, enabled: true, offers: [...cpa.offers, offer] });
+    setNewOfferTitle("");
+    setNewOfferText("");
+    setNewOfferCtaUrl("");
   }
 
   function onCancel(id: number) {
@@ -236,6 +273,14 @@ export default function AdManager({
               onChange={(e) => setImageUrl(e.target.value)}
             />
           </label>
+          {channelId === "stars" && (
+            <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+              <input type="checkbox" checked={mirrorIg} onChange={(e) => setMirrorIg(e.target.checked)} />
+              <span className="small">
+                Пакет 2× чек: також продублювати цю рекламу в Instagram @zirkiua (потрібен URL картинки)
+              </span>
+            </label>
+          )}
           <div className="row" style={{ gap: 10 }}>
             <button type="submit" className="btn" disabled={pending}>
               {pending ? "Бронюємо…" : "Забронювати рекламу"}
@@ -243,6 +288,98 @@ export default function AdManager({
             {statusMsg && <span className={statusMsg.ok ? "ok small" : "error small"}>{statusMsg.text}</span>}
           </div>
         </form>
+      </details>
+
+      <details style={{ marginTop: 12 }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+          💸 Авто-монетизація вільних слотів (CPA / Revolut / Партнерки) —{" "}
+          {cpa.enabled ? `УВІМКНЕНО (${cpa.offers.filter((o) => o.active).length} акт.)` : "вимкнено"}
+        </summary>
+        <div style={{ marginTop: 10, display: "grid", gap: 10 }}>
+          <div className="row between" style={{ flexWrap: "wrap", gap: 10 }}>
+            <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={cpa.enabled}
+                onChange={(e) => saveCpa({ ...cpa, enabled: e.target.checked })}
+              />
+              <span className="small">Авто-постити 1 нативний оффер/день, коли немає платної реклами в ТОПі</span>
+            </label>
+            {cpaStatus && <span className={cpaStatus.ok ? "ok small" : "error small"}>{cpaStatus.text}</span>}
+          </div>
+
+          {cpa.offers.length > 0 && (
+            <ul className="posts">
+              {cpa.offers.map((o) => (
+                <li key={o.id} className="row between" style={{ gap: 8 }}>
+                  <div>
+                    <strong>{o.title}</strong>{" "}
+                    <span className="muted small">({o.active ? "активний" : "пауза"})</span>
+                    {o.cta_url && <div className="muted small">{o.cta_url}</div>}
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() =>
+                        saveCpa({
+                          ...cpa,
+                          offers: cpa.offers.map((x) => (x.id === o.id ? { ...x, active: !x.active } : x)),
+                        })
+                      }
+                    >
+                      {o.active ? "Пауза" : "Увімк"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => saveCpa({ ...cpa, offers: cpa.offers.filter((x) => x.id !== o.id) })}
+                    >
+                      Видалити
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <form onSubmit={addCpaOffer} style={{ display: "grid", gap: 8 }}>
+            <div className="grid2">
+              <input
+                className="search"
+                placeholder="Назва оффера (напр. Revolut Бонус 40€)"
+                value={newOfferTitle}
+                onChange={(e) => setNewOfferTitle(e.target.value)}
+              />
+              <input
+                className="search"
+                placeholder="Текст кнопки (напр. Отримати бонус ↗️)"
+                value={newOfferCtaLabel}
+                onChange={(e) => setNewOfferCtaLabel(e.target.value)}
+              />
+            </div>
+            <input
+              className="search"
+              type="url"
+              placeholder="Твоє реферальне / партнерське посилання (https://...)"
+              value={newOfferCtaUrl}
+              onChange={(e) => setNewOfferCtaUrl(e.target.value)}
+            />
+            <textarea
+              className="search"
+              rows={3}
+              required
+              placeholder="Нативний текст поста для підписників (підтримує <b>жирний</b>)..."
+              value={newOfferText}
+              onChange={(e) => setNewOfferText(e.target.value)}
+            />
+            <div>
+              <button type="submit" className="btn" disabled={pending}>
+                + Додати оффер у ротацію
+              </button>
+            </div>
+          </form>
+        </div>
       </details>
 
       {ads.length > 0 && (

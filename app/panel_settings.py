@@ -31,6 +31,7 @@ _INT_FIELDS = {
     "telegram_album_max_photos": (1, 5),
     "min_body_chars": (0, 300),
     "short_video_daily_cap": (0, 20),
+    "ad_slot_every_n_posts": (0, 100),
 }
 _BOOL_FIELDS = (
     "post_emojis",
@@ -70,6 +71,9 @@ def apply_panel_settings(settings: Settings, panel: dict[str, Any] | None) -> Se
     brand = panel.get("cover_brand_label")
     if isinstance(brand, str) and 1 <= len(brand.strip()) <= 32:
         update["cover_brand_label"] = brand.strip()
+    ad_contact = panel.get("ad_contact_handle")
+    if isinstance(ad_contact, str) and len(ad_contact.strip()) <= 64:
+        update["ad_contact_handle"] = ad_contact.strip()
     if panel.get("paused") is True:
         # Keep scanning, stop sending: queued items simply wait (and expire by freshness).
         update["auto_publish"] = False

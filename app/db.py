@@ -224,6 +224,7 @@ class Database:
             self._ensure_column(conn, "discovered_items", "relevance_explanation", "TEXT")
             self._ensure_column(conn, "discovered_items", "is_primary_story", "INTEGER NOT NULL DEFAULT 1")
             self._ensure_column(conn, "discovered_items", "duplicate_group_id", "INTEGER")
+            self._ensure_column(conn, "ad_campaigns", "mirror_to_instagram", "INTEGER NOT NULL DEFAULT 0")
 
     def _migrate_postgres(self) -> None:
         with self.connect() as conn:
@@ -372,6 +373,9 @@ class Database:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_ad_campaigns_profile_status ON ad_campaigns(channel_profile, status)"
+            )
+            conn.execute(
+                "ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS mirror_to_instagram BOOLEAN NOT NULL DEFAULT FALSE"
             )
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
