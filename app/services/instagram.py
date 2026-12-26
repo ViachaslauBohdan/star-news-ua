@@ -393,7 +393,9 @@ class InstagramMirror:
 
     # ---- viral AI packaging -------------------------------------------------------------
     def _build_viral_copy(self, item: NormalizedItem, telegram_text: str) -> tuple[ViralCardSpec, str]:
+        brand_label = (self.settings.cover_brand_label or "@zirki_ua").strip()
         fallback_spec = _extract_spec_from_telegram(telegram_text, item)
+        fallback_spec.brand_label = brand_label
         handles = matched_star_handles(item)
         mention_line = " ".join(f"@{h}" for h in handles)
 
@@ -461,6 +463,7 @@ class InstagramMirror:
                 question=question,
                 category=item.category or "other",
                 entity_label=fallback_spec.entity_label,
+                brand_label=brand_label,
             )
 
             own_tags = [
@@ -596,13 +599,23 @@ class InstagramMirror:
                         log.warning("instagram_reel_fallback_to_carousel", item_id=item_id, error=str(reel_exc)[:250])
                         media_id = ""
                 if not media_id and effective_fmt in {"card", "card_reels"} and raw_image:
-                    card_jpeg = render_cover_card(raw_image, spec, total_slides=1)
+                    card_jpeg = render_cover_card(
+                        raw_image,
+                        spec,
+                        total_slides=1,
+                        show_badges=self.settings.cover_show_badges,
+                    )
                     public_url = self._host_media(item_id, card_jpeg, suffix="jpg")
                     media_id = self._publish_single(public_url, caption, handles=handles)
                     used_fmt = "card"
                 elif not media_id and fmt == "card_reels" and raw_image:
                     # Reel fallback in card_reels mode stays a single clean cover card (no multi-slide carousel).
-                    card_jpeg = render_cover_card(raw_image, spec, total_slides=1)
+                    card_jpeg = render_cover_card(
+                        raw_image,
+                        spec,
+                        total_slides=1,
+                        show_badges=self.settings.cover_show_badges,
+                    )
                     public_url = self._host_media(item_id, card_jpeg, suffix="jpg")
                     media_id = self._publish_single(public_url, caption, handles=handles)
                     used_fmt = "card"
@@ -622,7 +635,12 @@ class InstagramMirror:
                             session=self.http,
                             max_extra=2,
                         )
-                    slides = render_carousel_slides(raw_image, spec, extra_images=extra_photos)
+                    slides = render_carousel_slides(
+                        raw_image,
+                        spec,
+                        extra_images=extra_photos,
+                        show_badges=self.settings.cover_show_badges,
+                    )
                     urls = [
                         self._host_media(item_id, slide_bytes, suffix=f"s{idx}.jpg")
                         for idx, slide_bytes in enumerate(slides, start=1)

@@ -514,11 +514,18 @@ def test_concert_sources_replace_dead_403_urls(tmp_path: Path) -> None:
 
     enabled = {row["name"]: row["base_url"] for row in db.get_enabled_sources()}
     assert enabled.get("TicketsBox Events") == "https://ticketsbox.com/"
-    assert enabled.get("mticket Poland Events") == "https://mticket.pl/en"
+    assert enabled.get("mticket Ukraine Events") == "https://mticket.ua/uk"
     assert enabled.get("Concert.ua Telegram") == "https://t.me/s/concertua"
     assert enabled.get("Atlas Festival Telegram") == "https://t.me/s/atlasweekend"
-    # Dead 403 sources must be disabled by default
-    for dead in ("Concert.ua Concerts", "Karabas Concerts", "mticket Europe Events", "Kiss FM News"):
+    # Dead 403 sources (including Azure-blocked mticket.pl and kontramarka.ua) must be disabled by default
+    for dead in (
+        "Concert.ua Concerts",
+        "Karabas Concerts",
+        "Kontramarka Concerts",
+        "mticket Europe Events",
+        "mticket Poland Events",
+        "Kiss FM News",
+    ):
         assert dead not in enabled
 
 
@@ -692,6 +699,117 @@ def test_ig_analytics_reports_missing_insights_permission(tmp_path: Path) -> Non
     assert rep["ok"] is True
     assert rep["insights_status"] == "missing_permission"
     assert "instagram_manage_insights" in rep["insights_error"]
+
+
+def test_bugfix_regressions_db_relevance_html_caption_and_llm(tmp_path: Path) -> None:
+    from app.config import AISTUDIO_OPENAI_BASE_URL
+    from app.models import RawItem, RewriteResult, TrackedEntity
+    from app.services.formatter import TelegramFormatter
+    from app.services.ig_analytics import InstagramAnalyticsService
+    from app.services.relevance import RelevanceEngine
+    from app.services.rewrite import RewriteService
+    from app.telegram.bot_client import TelegramBotClient
+
+    # 1. DB: last_published_post_at & recent_published_texts ignore polls/shorts; ready_items_for_publish handles bad dates
+    db = Database(tmp_path / "reg.db")
+    db.migrate()
+    db.record_special_post(
+        telegram_message_id=1,
+        telegram_chat_id="@uastarsnews",
+        published_text="POLL: Хто правий?",
+        post_type="poll",
+    )
+    assert db.last_published_post_at() is None
+    assert db.recent_published_texts(limit=5) == []
+
+    # 2. Relevance: Ukrainian alias in title gets +25; P1 body mention in war/politics article is rejected
+    engine = RelevanceEngine(
+        [
+            TrackedEntity(name="Tina Karol", aliases=["Тіна Кароль"], category="singer", priority="P2"),
+            TrackedEntity(name="DOROFEEVA", aliases=["Дорофєєва"], category="singer", priority="P1"),
+        ],
+        threshold=60,
+        content_scope="stars",
+    )
+    ukr_title_item = RawItem(
+        source_name="Oboz Show",
+        source_url="https://oboz.ua",
+        title="Тіна Кароль здивувала новиною",
+        url="https://oboz.ua/tina",
+        snippet="",
+    )
+    res_tina = engine.analyze(ukr_title_item)
+    assert res_tina.is_relevant is True
+    assert res_tina.relevance_score >= 80  # 55 + 25 alias-in-title boost
+
+    politics_passing = RawItem(
+        source_name="Oboz",
+        source_url="https://oboz.ua",
+        title="Верховна Рада ухвалила новий закон про податки",
+        url="https://oboz.ua/rada",
+        snippet="У коментарі згадали навіть Дорофєєву та інші приклади.",
+    )
+    assert engine.analyze(politics_passing).is_relevant is False
+
+    # 3. HTML truncation in RewriteService & TelegramFormatter never leaves unclosed <blockquote>
+    rw_svc = RewriteService(language="uk", content_scope="stars")
+    long_lines = [
+        "<b>Заголовок</b>",
+        "<blockquote>«" + ("Це дуже довга цитата зірки про концерт у Києві. " * 14) + "»</blockquote>",
+        "<i>Як вам?</i>",
+        '<b><a href="https://t.me/uastarsnews">UA Stars News</a></b>',
+        "#концерти",
+    ]
+    finalized = rw_svc._finalize_lines(long_lines)
+    assert finalized.count("<blockquote>") == finalized.count("</blockquote>")
+
+    fmt = TelegramFormatter("stars", post_format="standard", show_external_source_link=False)
+    std_out = fmt.format_post(
+        NormalizedItem(
+            source_name="Oboz", title="t", url="https://oboz.ua/1", canonical_url="https://oboz.ua/1",
+            category="social", fingerprint="fmt-1", similarity_key="fmt-1",
+        ),
+        RewriteResult(
+            hook="Заголовок",
+            text="<b>Заголовок</b>\n\n<blockquote>Перший рядок цитати\nДругий рядок цитати</blockquote>\n\n<b><a href=\"https://t.me/uastarsnews\">UA Stars News</a></b>",
+            short_title="t",
+            hashtags=[],
+        ),
+    )
+    assert std_out.count("<blockquote>") == std_out.count("</blockquote>") == 1
+
+    # 4. _photo_caption preserves UA Stars News brand footer when truncating >1024 chars
+    bot = TelegramBotClient(token="", dry_run=True)
+    huge_post = (
+        "<b>Головний заголовок</b>\n\n"
+        + ("Дуже довгий абзац тексту новини. " * 40)
+        + '\n\n<b><a href="https://t.me/uastarsnews">UA Stars News</a></b> · підпишись\n\n#зірки'
+    )
+    cap = bot._photo_caption(huge_post)
+    assert "UA Stars News" in cap
+    assert len(cap) <= 1024
+
+    # 5. IG analytics reads refreshed token from DB
+    db.save_channel_settings({"token": "IG_REFRESHED_999", "source_token": "IG_ENV_111"}, key="instagram_token")
+    ig_svc = InstagramAnalyticsService(
+        Settings(db_path=tmp_path / "reg.db", instagram_access_token="IG_ENV_111", instagram_user_id="123"),
+        db,
+    )
+    assert ig_svc._resolved_token() == "IG_REFRESHED_999"
+
+    # 6. resolve_llm_config ignores OPENAI_BASE_URL for aistudio and defaults to gemini-3.5-flash-lite
+    llm_settings = Settings(
+        db_path=tmp_path / "reg.db",
+        llm_provider="aistudio",
+        aistudio_api_key="gem-key",
+        aistudio_model="",
+        openai_base_url="https://api.openai.com/v1",
+    )
+    key, base_url, model = llm_settings.resolve_llm_config()
+    assert key == "gem-key"
+    assert base_url == AISTUDIO_OPENAI_BASE_URL
+    assert model == "gemini-3.5-flash-lite"
+
 
 
 

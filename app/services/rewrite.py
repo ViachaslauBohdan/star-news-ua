@@ -1006,9 +1006,21 @@ class RewriteService:
             return "Деталі можна перевірити за посиланням нижче."
         return self._ensure_sentence(truncate(f"Інфопривід у заголовку: {cleaned}", 120))
 
+    def _truncate_html_block(self, block: str, max_len: int) -> str:
+        """Truncate a single HTML-formatted block without ever breaking or leaving unclosed tags."""
+        m = re.match(r"^<(b|i|blockquote)>(.*)</\1>$", block.strip(), flags=re.DOTALL)
+        if m:
+            tag, inner = m.group(1), m.group(2)
+            plain_inner = html.unescape(re.sub(r"<[^>]+>", "", inner))
+            overhead = len(tag) * 2 + 5
+            cut = truncate(plain_inner, max(20, max_len - overhead))
+            return f"<{tag}>{html.escape(cut)}</{tag}>"
+        if "<" in block and ">" in block:
+            plain = html.unescape(re.sub(r"<[^>]+>", "", block))
+            return html.escape(truncate(plain, max(20, max_len)))
+        return truncate(block, max(20, max_len))
+
     def _finalize_lines(self, lines: list[str]) -> str:
-        cleaned = [line.strip() for line in lines if line and line.strip()]
-        post = "\n\n".join(cleaned[:7])
         banned = (
             "як повідомляє джерело",
             "без зайвих висновків",
@@ -1022,15 +1034,25 @@ class RewriteService:
             "тема набирає увагу",
             "важливо для політичного контексту україни",
         )
-        for phrase in banned:
-            post = post.replace(phrase, "")
+        cleaned: list[str] = []
+        for raw_line in lines:
+            if not raw_line or not raw_line.strip():
+                continue
+            line = raw_line.strip()
+            for phrase in banned:
+                line = line.replace(phrase, "")
+            line = re.sub(r"[ \t]{2,}", " ", line).strip()
+            if line:
+                cleaned.append(line)
+        cleaned = cleaned[:7]
+        post = "\n\n".join(cleaned)
         if len(post) <= 600:
             return post
         preserved = cleaned[-3:]
         body = cleaned[:-3]
         while body and len("\n\n".join([*body, *preserved])) > 600:
-            body[-1] = truncate(body[-1], max(45, len(body[-1]) - 35))
-            if len(body[-1]) <= 55:
+            body[-1] = self._truncate_html_block(body[-1], max(45, len(body[-1]) - 35))
+            if len(re.sub(r"<[^>]+>", "", body[-1]).strip()) <= 45:
                 body.pop()
         return "\n\n".join([*body, *preserved])
 

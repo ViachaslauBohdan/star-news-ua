@@ -249,8 +249,17 @@ class InstagramAnalyticsService:
                 self._last_insights_error = last_err
         return out
 
+    def _resolved_token(self) -> str:
+        env_token = (self.settings.instagram_access_token or "").strip()
+        if not env_token:
+            return ""
+        stored = self.db.get_channel_settings("instagram_token") or {}
+        if stored.get("token") and stored.get("source_token") == env_token:
+            return str(stored["token"]).strip()
+        return env_token
+
     def collect_and_save(self, *, limit: int = 40) -> dict[str, Any]:
-        token = (self.settings.instagram_access_token or "").strip()
+        token = self._resolved_token()
         user_id = (self.settings.instagram_user_id or "").strip()
         if not token or not user_id:
             return {"ok": False, "reason": "missing_instagram_credentials"}

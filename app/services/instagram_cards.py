@@ -954,6 +954,7 @@ def render_carousel_slides(
     spec: ViralCardSpec,
     *,
     extra_images: list[bytes] | None = None,
+    show_badges: bool = False,
 ) -> list[bytes]:
     """Build a 2- or 3-slide carousel where EVERY slide shows a real, sharp celebrity photo."""
     secondary_photos = list(extra_images or [])
@@ -970,7 +971,7 @@ def render_carousel_slides(
     secondary_photos = secondary_photos[:2]
     total_slides = 1 + len(secondary_photos)
 
-    slides = [render_cover_card(raw_image, spec, total_slides=total_slides)]
+    slides = [render_cover_card(raw_image, spec, total_slides=total_slides, show_badges=show_badges)]
 
     if len(secondary_photos) == 1:
         slides.append(
@@ -991,7 +992,7 @@ def render_carousel_slides(
         ]
         mid = max(1, len(sentences) // 2)
         part1 = " ".join(sentences[:mid]) or spec.body
-        part2 = " ".join(sentences[mid:]) or spec.question
+        part2 = " ".join(sentences[mid:]) if len(sentences) >= 2 else ""
 
         spec_s2 = ViralCardSpec(
             headline=spec.headline,

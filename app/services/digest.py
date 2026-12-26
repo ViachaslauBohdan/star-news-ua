@@ -79,7 +79,7 @@ class DigestService:
             if len(bullets) >= 6:
                 break
 
-        if not bullets:
+        if len(bullets) < 2:
             return ""
 
         footer_parts = [brand]
@@ -103,7 +103,7 @@ class DigestService:
         if not force and self.db.digest_already_published_today(post_type, today_kyiv):
             return {"published": False, "reason": "already_published_today", "slot": clean_slot}
 
-        items = self.db.recent_published_for_digest(hours=hours, limit=6)
+        items = self.db.recent_published_for_digest(hours=hours, limit=20)
         if len(items) < 2:
             return {"published": False, "reason": "not_enough_items", "count": len(items), "slot": clean_slot}
 
@@ -115,15 +115,17 @@ class DigestService:
             return {"published": False, "reason": "missing_target_or_text", "slot": clean_slot}
 
         result = await self.client.send_message(target_chat, text, show_button=False)
-        self.db.record_special_post(
-            telegram_message_id=result.message_id,
-            telegram_chat_id=result.chat_id or target_chat,
-            published_text=text,
-            post_type=post_type,
-            category="digest",
-            source_name="Daily Digest",
-        )
-        return {"published": True, "slot": clean_slot, "items_count": len(items), "message_id": result.message_id}
+        published_ok = bool(result.sent or result.dry_run)
+        if published_ok:
+            self.db.record_special_post(
+                telegram_message_id=result.message_id,
+                telegram_chat_id=result.chat_id or target_chat,
+                published_text=text,
+                post_type=post_type,
+                category="digest",
+                source_name="Daily Digest",
+            )
+        return {"published": published_ok, "slot": clean_slot, "items_count": len(items), "message_id": result.message_id}
 
     def build_concert_afisha_html(self, items: list[dict]) -> str:
         """Build a save-worthy weekly concert afisha (Ukraine + Europe) with affiliate ticket links."""
@@ -179,17 +181,21 @@ class DigestService:
             return {"published": False, "reason": "not_enough_concerts", "count": len(items)}
 
         text = self.build_concert_afisha_html(items)
+        if text and not self.settings.post_emojis:
+            text = strip_emojis(text)
         target_chat = self._target_chat()
         if not text or not target_chat:
             return {"published": False, "reason": "missing_target_or_text"}
 
         result = await self.client.send_message(target_chat, text, show_button=False)
-        self.db.record_special_post(
-            telegram_message_id=result.message_id,
-            telegram_chat_id=result.chat_id or target_chat,
-            published_text=text,
-            post_type=post_type,
-            category="concerts",
-            source_name="Weekly Concert Afisha",
-        )
-        return {"published": True, "concerts_count": min(len(items), 7), "message_id": result.message_id}
+        published_ok = bool(result.sent or result.dry_run)
+        if published_ok:
+            self.db.record_special_post(
+                telegram_message_id=result.message_id,
+                telegram_chat_id=result.chat_id or target_chat,
+                published_text=text,
+                post_type=post_type,
+                category="concerts",
+                source_name="Weekly Concert Afisha",
+            )
+        return {"published": published_ok, "concerts_count": min(len(items), 7), "message_id": result.message_id}

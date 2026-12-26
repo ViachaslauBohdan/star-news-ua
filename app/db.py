@@ -1045,7 +1045,8 @@ class Database:
         placeholder = "%s" if self.is_postgres else "?"
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT published_text FROM published_posts WHERE published_text IS NOT NULL "
+                f"SELECT published_text FROM published_posts "
+                f"WHERE post_type = 'organic' AND published_text IS NOT NULL "
                 f"ORDER BY id DESC LIMIT {placeholder}",
                 (limit,),
             ).fetchall()
@@ -1117,7 +1118,10 @@ class Database:
             published_raw = row["published_at"]
             published_at = None
             if published_raw:
-                published_at = datetime.fromisoformat(str(published_raw))
+                try:
+                    published_at = datetime.fromisoformat(str(published_raw).replace("Z", "+00:00"))
+                except ValueError:
+                    published_at = None
             item = NormalizedItem(
                 source_id=int(row["source_id"]) if row["source_id"] is not None else None,
                 source_name=row["source_name"] or "Unknown Source",
@@ -1532,7 +1536,9 @@ class Database:
 
     def last_published_post_at(self) -> datetime | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT MAX(published_at) AS last_at FROM published_posts").fetchone()
+            row = conn.execute(
+                "SELECT MAX(published_at) AS last_at FROM published_posts WHERE post_type = 'organic'"
+            ).fetchone()
         raw = row["last_at"] if row else None
         if not raw:
             return None
@@ -1645,12 +1651,12 @@ class Database:
                 SELECT id, title, url, canonical_url, raw_snippet, raw_body,
                        category, matched_entities_json, relevance_score, created_at
                 FROM discovered_items
-                WHERE (category = 'concerts' OR raw_body LIKE '%source_kind=ticket%')
+                WHERE (category = 'concerts' OR raw_body LIKE {ph})
                   AND status IN ('ready', 'published')
                 ORDER BY id DESC
                 LIMIT {ph}
                 """,
-                (max(limit * 6, 60),),
+                ("%source_kind=ticket%", max(limit * 6, 60)),
             ).fetchall()
         out: list[dict[str, Any]] = []
         seen_keys: set[str] = set()

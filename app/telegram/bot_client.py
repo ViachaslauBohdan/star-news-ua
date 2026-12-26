@@ -278,19 +278,30 @@ class TelegramBotClient:
             return False
 
     def _photo_caption(self, text: str, source_url: str | None = None) -> str:
-        if len(text) <= 1024:
+        def _visible_len(s: str) -> int:
+            return len(html_lib.unescape(re.sub(r"<[^>]+>", "", s)))
+
+        if _visible_len(text) <= 1024 and len(text) <= 2048:
             return text
         blocks = [b.strip() for b in text.split("\n\n") if b.strip()]
         if len(blocks) >= 2:
             head = blocks[0]
-            footer = blocks[-1]
-            middle = blocks[1:-1]
-            while middle and len("\n\n".join([head, *middle, footer])) > 1024:
+            tail: list[str] = []
+            middle = blocks[1:]
+            # Keep hashtag line and brand/source footer protected at the tail.
+            if middle and middle[-1].startswith("#"):
+                tail.insert(0, middle.pop())
+            if middle and ("t.me/" in middle[-1] or "UA Stars News" in middle[-1] or "TOPNEWS" in middle[-1]):
+                tail.insert(0, middle.pop())
+            # Drop body blocks first, then hashtags if still too long; always preserve brand footer.
+            while middle and _visible_len("\n\n".join([head, *middle, *tail])) > 1024:
                 middle.pop()
-            candidate = "\n\n".join([head, *middle, footer])
-            if len(candidate) <= 1024:
+            if _visible_len("\n\n".join([head, *middle, *tail])) > 1024 and len(tail) > 1 and tail[-1].startswith("#"):
+                tail.pop()
+            candidate = "\n\n".join([head, *middle, *tail])
+            if _visible_len(candidate) <= 1024:
                 return candidate
         plain = _plain_text_fallback(text)
         suffix = f'\n\n<a href="{html_lib.escape(source_url, quote=True)}">Більше в джерелі</a>' if source_url else ""
-        limit = 1024 - len(suffix) - 3
-        return html_lib.escape(plain[: max(limit, 0)].rstrip(), quote=False) + "..." + suffix
+        limit = max(0, 1024 - len(suffix) - 3)
+        return html_lib.escape(plain[:limit].rstrip(), quote=False) + "..." + suffix

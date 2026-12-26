@@ -134,12 +134,14 @@ class PollService:
             log.warning("telegram_poll_publish_failed", error=str(exc)[:300])
             return {"published": False, "reason": "send_error", "error": str(exc)[:200]}
 
-        self.db.record_special_post(
-            telegram_message_id=res.message_id,
-            telegram_chat_id=res.chat_id or target_chat,
-            published_text=f"POLL: {question} | {' / '.join(options)}",
-            post_type="poll",
-            category=item.category or "other",
-            source_name="Native Poll",
-        )
-        return {"published": True, "question": question, "message_id": res.message_id}
+        published_ok = bool(res.sent or res.dry_run)
+        if published_ok:
+            self.db.record_special_post(
+                telegram_message_id=res.message_id,
+                telegram_chat_id=res.chat_id or target_chat,
+                published_text=f"POLL: {question} | {' / '.join(options)}",
+                post_type="poll",
+                category=item.category or "other",
+                source_name="Native Poll",
+            )
+        return {"published": published_ok, "question": question, "message_id": res.message_id}

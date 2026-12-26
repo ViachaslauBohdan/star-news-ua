@@ -14,7 +14,7 @@ def test_news_profile_enables_only_general_news_sources(tmp_path: Path) -> None:
 
     assert enabled
     assert all(row["type"] == "news_html" for row in enabled)
-    assert {row["name"] for row in enabled} >= {"Ukrainska Pravda News", "Suspilne News", "Babel News"}
+    assert {row["name"] for row in enabled} >= {"Ukrainska Pravda News", "TSN Ukraine News", "Babel News"}
     assert "ICTV Fakty News" not in {row["name"] for row in enabled}
 
 

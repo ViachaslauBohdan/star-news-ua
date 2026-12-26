@@ -62,8 +62,13 @@ class Publisher:
         outbound_url, is_affiliate = apply_affiliate_url(item.url, self._affiliate_rules)
         is_ticket = item.category == "concerts" or is_ticket_url(item.url) or "source_kind=ticket" in (item.raw_body or "")
         text = self.formatter.format_post(item, rewrite)
-        if outbound_url != item.url and item.url in text:
-            text = text.replace(item.url, outbound_url)
+        if outbound_url != item.url:
+            esc_orig = html.escape(item.url, quote=True)
+            esc_out = html.escape(outbound_url, quote=True)
+            if esc_orig in text:
+                text = text.replace(esc_orig, esc_out)
+            elif item.url in text:
+                text = text.replace(item.url, esc_out)
 
         show_button = is_ticket or is_affiliate or self.settings.show_source_inline_button
         button_label = "🎟 Купити квитки ↗️" if is_ticket else ("Детальніше ↗️" if is_affiliate else "Більше в джерелі ↗️")
@@ -92,15 +97,22 @@ class Publisher:
         if media_mode == "none":
             image_url = None
         elif media_mode in {"album", "cover"} and image_url and not self.settings.dry_run:
+            should_fetch_extras = (
+                media_mode == "album"
+                and not show_button
+                and int(self.settings.telegram_album_max_photos or 3) >= 2
+            )
             cover_bytes, extra_photos = await asyncio.to_thread(
                 self._prepare_media_sync,
                 item,
                 rewrite,
                 image_url,
-                fetch_extras=(media_mode == "album" and not show_button),
+                fetch_extras=should_fetch_extras,
             )
             if (
-                not is_ticket
+                should_fetch_extras
+                and cover_bytes is not None
+                and not is_ticket
                 and self.settings.require_proof_photo_for_visual_posts
                 and _VISUAL_PROMISE_RE.search(item.title or "")
                 and not (item.source_name or "").endswith("Telegram")
@@ -111,7 +123,7 @@ class Publisher:
                 return TelegramPublishResult(sent=False, dry_run=self.settings.dry_run, text="", chat_id=target_chat)
             if cover_bytes is not None:
                 photo_bytes = cover_bytes
-                if media_mode == "album" and extra_photos and not show_button:
+                if should_fetch_extras and extra_photos:
                     album_media = [cover_bytes, *extra_photos]
         try:
             if len(album_media) >= 2:
@@ -135,7 +147,7 @@ class Publisher:
             self.db.mark_item_status(item_id, ItemStatus.FAILED)
             raise
         channel = (self.settings.share_button_channel or "").strip().lstrip("@")
-        if channel and result.sent and result.message_id:
+        if channel and result.sent and result.message_id and len(album_media) < 2:
             await self.client.add_share_button(
                 result.chat_id or target_chat,
                 result.message_id,
@@ -229,8 +241,8 @@ class Publisher:
                 brand_label=(self.settings.cover_brand_label or "@zirki_ua").strip(),
             )
             extra_photos: list[bytes] = []
-            if fetch_extras and item.url:
-                max_extra = max(1, int(self.settings.telegram_album_max_photos or 3) - 1)
+            max_extra = max(0, int(self.settings.telegram_album_max_photos or 3) - 1)
+            if fetch_extras and item.url and max_extra > 0:
                 raw_extras = fetch_article_extra_images(item.url, raw_bytes, max_extra=max_extra)
                 extra_photos = [prepare_telegram_album_extra_photo(p) for p in raw_extras]
             if extra_photos:

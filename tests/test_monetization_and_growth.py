@@ -171,10 +171,15 @@ def test_digest_service_builds_and_deduplicates_per_day(tmp_path: Path) -> None:
     db = Database(tmp_path / "digest.db")
     db.migrate()
     now = datetime.now(UTC)
-    for idx in range(3):
+    sample_titles = [
+        "12:10 Кабмін затвердив новий бюджет підтримки енергетики",
+        "12:11 Україна та Польща відкрили додатковий пункт пропуску на кордоні",
+        "12:12 Нацбанк оновив прогноз інфляції та облікової ставки на рік",
+    ]
+    for idx, raw_title in enumerate(sample_titles):
         item = NormalizedItem(
             source_name="UP",
-            title=f"12:1{idx} Важлива подія номер {idx + 1} для України",
+            title=raw_title,
             url=f"https://example.com/n/{idx}",
             canonical_url=f"https://example.com/n/{idx}",
             published_at=now,

@@ -35,7 +35,15 @@ class TelegramFormatter:
             text = sanitize_news_copy(text)
             if len(text) <= 3900:
                 return text
-            return text[:3897].rstrip() + "..."
+            # Drop trailing middle blocks before ever slicing HTML so tags stay valid.
+            blocks = [b for b in text.split("\n\n") if b.strip()]
+            while len(blocks) > 2 and len("\n\n".join(blocks)) > 3900:
+                blocks.pop(-2)
+            joined = "\n\n".join(blocks)
+            if len(joined) <= 3900:
+                return joined
+            plain = html.unescape(re.sub(r"<[^>]+>", "", joined))
+            return html.escape(plain[:3897].rstrip()) + "..."
         escaped = html.escape(text)
         if len(escaped) <= 3900:
             return escaped
@@ -59,7 +67,17 @@ class TelegramFormatter:
             and len(re.sub(r"<[^>]+>", "", b).strip(" %.,;:!-–—«»\"'")) >= 3
         ]
         if self.post_format == "standard":
-            body = [body[0].splitlines()[0]] if body else []
+            if body:
+                first_block = body[0]
+                m = re.match(r"^<(b|i|blockquote)>(.*)</\1>$", first_block.strip(), flags=re.DOTALL)
+                if m:
+                    tag, inner = m.group(1), m.group(2)
+                    first_line = inner.splitlines()[0].strip()
+                    body = [f"<{tag}>{first_line}</{tag}>"]
+                else:
+                    body = [first_block.splitlines()[0]]
+            else:
+                body = []
         elif self.post_format == "short":
             body = []
         headline = _capitalize_block_start(blocks[0])

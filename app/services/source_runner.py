@@ -220,7 +220,7 @@ class SourceRunner:
                         continue
                     duplicate = self.dedup.check_duplicate(normalized)
                     if duplicate.reason and duplicate.reason.startswith("retry:") and duplicate.duplicate_group_id:
-                        if self._is_too_old_for_publishing(normalized):
+                        if normalized.published_at is not None and self._is_too_old_for_publishing(normalized):
                             self.db.mark_item_status(duplicate.duplicate_group_id, ItemStatus.IRRELEVANT)
                             source_stats.too_old += 1
                             stats.note(f"too_old_retry:{raw.source_name}:{raw.url}")

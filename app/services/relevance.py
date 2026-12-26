@@ -299,7 +299,12 @@ class RelevanceEngine:
                     if category in EVENT_CATEGORIES:
                         return True
                     return entity.category != "venue" and _in_title(name) and category not in OPEN_SCOPE_BLOCKED_CATEGORIES
-                return _in_title(name) or (entity.priority == "P1" and category != "other")
+                if _in_title(name):
+                    return True
+                # Passing body mention of a P1 star in war/politics/tech/health/sports is off-topic for stars.
+                if category in OPEN_SCOPE_BLOCKED_CATEGORIES:
+                    return False
+                return entity.priority == "P1" and category != "other"
 
             kept = [name for name in matched if _keep(name)]
             if kept != matched:
@@ -394,7 +399,15 @@ class RelevanceEngine:
             return 0
         score = 55
         title_norm = normalize_for_match(item.title)
-        if any(normalize_for_match(name) in title_norm for name in matched):
+        by_name = {e.name: e for e in self.tracked_entities}
+        in_title = False
+        for name in matched:
+            entity = by_name.get(name)
+            aliases = [entity.name, *entity.aliases] if entity else [name]
+            if any(self._contains_alias(title_norm, alias) for alias in aliases):
+                in_title = True
+                break
+        if in_title:
             score += 25
         if category != "other":
             score += 10

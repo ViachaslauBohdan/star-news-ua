@@ -89,6 +89,7 @@ export const CHANNELS: Record<ChannelId, Channel> = {
     envVar: "DATABASE_URL_NEWS",
     defaults: {
       ...base,
+      cover_brand_label: "@topnewsuaUKR",
       show_external_source_link: true,
       show_engagement_question: false,
       show_fomo_footer: false,

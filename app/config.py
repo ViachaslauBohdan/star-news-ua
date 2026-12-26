@@ -120,11 +120,11 @@ class Settings(BaseSettings):
         custom_base = (self.openai_base_url or "").strip()
 
         if provider == "aistudio" and aistudio_key:
-            return aistudio_key, custom_base or AISTUDIO_OPENAI_BASE_URL, (self.aistudio_model or "gemini-2.5-flash").strip()
+            return aistudio_key, AISTUDIO_OPENAI_BASE_URL, (self.aistudio_model or "gemini-3.5-flash-lite").strip()
         if openai_key and provider != "aistudio":
             return openai_key, custom_base, (self.openai_model or "gpt-4o-mini").strip()
         if aistudio_key:
-            return aistudio_key, custom_base or AISTUDIO_OPENAI_BASE_URL, (self.aistudio_model or "gemini-2.5-flash").strip()
+            return aistudio_key, AISTUDIO_OPENAI_BASE_URL, (self.aistudio_model or "gemini-3.5-flash-lite").strip()
         return "", custom_base, (self.openai_model or "gpt-4o-mini").strip()
 
 
